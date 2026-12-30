@@ -1,0 +1,28 @@
+name: Windows x64
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood and run local checks
+        shell: pwsh
+        run: ./Setup.ps1
+      - name: Validate JSON and exit status
+        shell: pwsh
+        run: |
+          $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
+          blood lint
+          if ($LASTEXITCODE -ne 0) { throw 'Lint failed' }
+          $report = & .\out\blood-doctor.exe check --json --smoke | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $report.platform -ne 'windows' -or $report.failed -ne 0) { throw 'Report failed' }
+          $native = @($report.checks | Where-Object { $_.id -eq 'native' -and $_.status -eq 'PASS' })
+          if ($native.Count -ne 1) { throw 'Missing native smoke test' }
