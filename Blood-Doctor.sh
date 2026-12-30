@@ -8,7 +8,7 @@ archive="blood-$version-linux-x86_64.tar.gz"
 expected=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
 installer_hash=29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
 sums_hash=4aeba791cf32f29ca111e3b9774d04d0cbb91a7f79244fd4e271384c8a890150
-cli_hash=f814875ad3b4dedb5836cbe5d44bacb560c6177027717630f122992619e15007
+cli_hash=79b3571d6d27843a165434eb056d0c4488da49a3c2a09539b111ec9a3d636769
 prefix="$HOME/.blood"
 saved_offline=${BLOOD_OFFLINE-}
 saved_toolchain=${BLOOD_TOOLCHAIN-}
@@ -253,9 +253,9 @@ case "${1:-menu}" in
 esac
 while :; do
     if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-        printf '\n\033[36m  BLOODFOUNDRY    /    BLOOD DOCTOR  0.3.0\033[0m\n'
+        printf '\n\033[36m  BLOODFOUNDRY    /    BLOOD DOCTOR  0.3.1\033[0m\n'
     else
-        printf '\n  BLOODFOUNDRY    /    BLOOD DOCTOR  0.3.0\n'
+        printf '\n  BLOODFOUNDRY    /    BLOOD DOCTOR  0.3.1\n'
     fi
     cat <<'MENU'
   -------------------------------------------------

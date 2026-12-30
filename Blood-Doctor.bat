@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-title Blood Doctor 0.3.0 - BloodFoundry
+title BloodFoundry - Blood Doctor 0.3.1
 set "BD_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%~dp0Setup.ps1" goto incomplete
 if not exist "%BD_PS%" goto incomplete
@@ -23,7 +23,7 @@ rem Check only the scripts needed for this session.
   "    if ($env:BD_ACTION -notin 'Versions','Report' -and (Test-Path -LiteralPath $installer -PathType Leaf) -and !(Get-Command blood.exe -CommandType Application -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs/Blood/bin/blood.exe') -PathType Leaf)) {" ^
   "        $files += 'offline/install.ps1';" ^
   "    };" ^
-  "    $known = @{'Setup.ps1' = @('a8c602721f2970b708b33cac3e21458c2d6ee76da1a02e18bececeaea308a4ae','8d93da3cb334afda9e01be6aeaec3936386d0ac2ccdd7e6723c84c3fd84ea309'); 'offline/install.ps1' = @('f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af')};" ^
+  "    $known = @{'Setup.ps1' = @('3562de933da07618c945d54844aa44a122d7dc71b8f0ced351233fd927c3af52','e08004bd1e7ed43dea36a089f434b57105117e9eabc1d0ab14bed70e5fd1a512'); 'offline/install.ps1' = @('f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af')};" ^
   "    $marked = @();" ^
   "    foreach ($name in $files) {" ^
   "        $path = Join-Path $root $name;" ^
@@ -32,12 +32,15 @@ rem Check only the scripts needed for this session.
   "        $zone = Get-Content -LiteralPath $path -Stream Zone.Identifier -ErrorAction SilentlyContinue;" ^
   "        if ($zone -match '\A\s*ZoneId\s*=\s*[34]\s*$') {" ^
   "            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash;" ^
-  "            if ($hash -notin $known[$name]) { throw ('Downloaded script differs from the 0.3.0 release: ' + $path + '. Extract a fresh verified copy.') };" ^
+  "            if ($hash -notin $known[$name]) { throw ('Downloaded script differs from the 0.3.1 release: ' + $path + '. Extract a fresh verified copy.') };" ^
   "            $marked += $name;" ^
   "        };" ^
   "    };" ^
   "    if ($marked.Count) {" ^
-  "        Write-Host 'Windows marked these scripts as downloaded. Their SHA-256 checksums match Blood Doctor 0.3.0.' -ForegroundColor Yellow;" ^
+  "        Write-Host '  BLOODFOUNDRY' -ForegroundColor Red -NoNewline;" ^
+  "        Write-Host '   /   BLOOD DOCTOR  0.3.1' -ForegroundColor White;" ^
+  "        Write-Host '';" ^
+  "        Write-Host 'Windows marked these scripts as downloaded. Their SHA-256 checksums match Blood Doctor 0.3.1.' -ForegroundColor Yellow;" ^
   "        foreach ($name in $marked) { Write-Host ('  ' + (Join-Path $root $name)) };" ^
   "        Write-Host 'These scripts are unsigned. Review the listed files and their source before approving.';" ^
   "        $answer = Read-Host 'Do you trust and want to unblock only the listed scripts? [Y/N]';" ^

@@ -82,7 +82,20 @@ try {
     }
     Assert-True ($shells -eq 0) 'Shell opened after native failure'
     $script:linkError = ''
+    # Keep menu tests deterministic even if run in an interactive terminal.
+    function Get-MenuLayout { return @{ Columns=80; Rows=25; Style='Plain'; Interactive=$false } }
+    foreach ($size in @(40,60,65,76,77,80,89,120)) {
+        $layout = Get-MenuLayout
+        $layout.Columns = $size
+        $rendered = @(Show-DoctorPanel $layout $bad 6>&1 | ForEach-Object { "$_" }) -join ''
+        foreach ($key in 0..8) {
+            Assert-True ($rendered.Contains("[$key]")) "Option $key missing at $size columns"
+        }
+        Assert-True ($rendered.Contains('BLOODFOUNDRY') -and $rendered.Contains('2/5 detected')) 'Brand or health count missing'
+        Assert-True ($rendered.Contains('! Clang') -and $rendered.Contains('! Blood')) 'Missing tools not marked'
+    }
     $script:keys = [Collections.Generic.Queue[string]]::new()
+    $keys.Enqueue('9')
     $keys.Enqueue('8')
     $keys.Enqueue('0')
     function Read-Host($Prompt) { return $script:keys.Dequeue() }

@@ -11,14 +11,14 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $offline = Join-Path $root 'offline'
 $version = '0.0.28'
-$doctorVersion = '0.3.0'
+$doctorVersion = '0.3.1'
 $originalOffline = $env:BLOOD_OFFLINE
 $originalToolchain = $env:BLOOD_TOOLCHAIN
 $archiveName = "blood-$version-windows-x86_64.zip"
 $archiveHash = '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b'
 $installerHash = 'f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af'
 $manifestHash = '4aeba791cf32f29ca111e3b9774d04d0cbb91a7f79244fd4e271384c8a890150'
-$doctorHash = '480a64a6f4499b448dab05297ac5719c7869c88e1361e7cbe0e4474fa4011240'
+$doctorHash = 'cc5ac1b1c06d3147e34fa6a90afd80899028d63c9e3a773b4296e1795efaef04'
 $installer = Join-Path $offline 'install.ps1'
 $archive = Join-Path $offline $archiveName
 $manifest = Join-Path $offline 'SHA256SUMS.txt'
@@ -366,19 +366,170 @@ function Build-Doctor([string]$Compiler) {
     Write-Host "Doctor: $exe"
 }
 
-function Show-Health($Tools) {
-    $missing = @(Get-Missing $Tools)
-    if ($Tools.Conflict) { Write-Host "  $($Tools.Conflict)" -ForegroundColor Yellow }
-    if ($missing.Count) {
-        Write-Host '  Setup needed. Select 1 to review repairs.' -ForegroundColor Yellow
-        foreach ($item in $missing) { Write-Host "    $item" }
-    } elseif (!$Tools.Conflict) {
-        Write-Host '  Found Blood, Clang, lld-link, MSVC x64 and Windows SDK.' -ForegroundColor Green
-        if ((Join-Path $Tools.VC 'lib/x64') -notin ($env:LIB -split ';')) {
-            Write-Host '  Doctor will load x64 libraries for this session.'
+# Store artwork as ASCII so Windows PowerShell 5.1 can read the same source
+# regardless of the system code page. Render blocks only on an interactive host.
+function Get-MenuLayout {
+    $cols = 80
+    $rows = 25
+    $style = 'Plain'
+    $interactive = $false
+    try {
+        $size = $Host.UI.RawUI.WindowSize
+        if ($size.Width -gt 0) { $cols = $size.Width }
+        if ($size.Height -gt 0) { $rows = $size.Height }
+        $interactive = $Host.Name -eq 'ConsoleHost' -and ![Console]::IsOutputRedirected -and ![Console]::IsInputRedirected
+        if ($interactive -and !$env:NO_COLOR -and $env:TERM -ne 'dumb') {
+            $style = 'Console'
+            if ($Host.UI.PSObject.Properties['SupportsVirtualTerminal'] -and $Host.UI.SupportsVirtualTerminal) {
+                $style = 'Color'
+            }
         }
-        Write-Host '  Select 3 to verify a native build or 8 to start coding.'
+    } catch { $style = 'Plain' }
+    return @{ Columns=$cols; Rows=$rows; Style=$style; Interactive=$interactive }
+}
+
+# The first value is an RGB foreground, the second its classic console equivalent.
+$menuPalette = @{
+    Label  = @('239;241;248','White')
+    Text   = @('214;219;230','Gray')
+    Muted  = @('156;166;187','Gray')
+    Rule   = @('65;70;84','DarkGray')
+    Accent = @('255;83;99','Red')
+    Key    = @('255;134;142','Red')
+    Good   = @('75;222;166','Green')
+    Warn   = @('255;199;105','Yellow')
+    Red1   = @('255;115;124','Red')
+    Red2   = @('255;88;102','Red')
+    Red3   = @('251;61;82','Red')
+    Red4   = @('232;42;70','Red')
+    Red5   = @('211;31;60','DarkRed')
+}
+
+# Each row contains alternating color names and text. Paint only our own
+# characters. Reset attributes after every line and leave the user's theme alone.
+function Write-MenuRow($Layout, [object[]]$Parts = @()) {
+    $margin = $Layout.Margin
+    $width = $Layout.Width
+    $used = 0
+    $esc = [char]27
+    $bg = "$esc[48;2;17;19;26m"
+    if ($Layout.Style -eq 'Color') {
+        $line = $margin + $bg + '  '
+    } else { Write-Host ($margin + '  ') -NoNewline }
+    for ($i = 0; $i -lt $Parts.Count; $i += 2) {
+        $tone = $Parts[$i]
+        $value = [string]$Parts[$i + 1]
+        $used += $value.Length
+        $ink = $menuPalette[$tone]
+        switch ($Layout.Style) {
+            'Color' {
+                if ($tone -eq 'Key') { $line += "$esc[48;2;71;31;43m" }
+                $line += "$esc[38;2;$($ink[0])m$value"
+                if ($tone -eq 'Key') { $line += $bg }
+            }
+            'Console' { Write-Host $value -ForegroundColor $ink[1] -NoNewline }
+            default { Write-Host $value -NoNewline }
+        }
     }
+    if ($Layout.Style -eq 'Color') {
+        Write-Host ($line + (' ' * [Math]::Max(0, $width - $used + 2)) + "$esc[0m")
+    } else { Write-Host '' }
+}
+
+function Write-FoundryLogo($Layout) {
+    if ($Layout.Style -eq 'Plain' -or $Layout.Width -lt 72 -or $Layout.Rows -lt 23) {
+        Write-MenuRow $Layout @('Accent','BLOOD','Label','FOUNDRY')
+        return
+    }
+    # Five rows of full, upper and lower cells. Omit the drop in 80-column windows.
+    $art = @(
+        '   _#_   |####_ #     _###_ _###_ ####_|##### _###_ #   # #_  # ####_ ####_ #   #'
+        ' _##^##_ |#  _^ #     #   # #   # #   #|#     #   # #   # #^_ # #   # #   # ^_ _^'
+        '##^^ ^^##|#^^^_ #     #   # #   # #   #|####  #   # #   # # # # #   # ####^  ^#^ '
+        '#### ####|#___# #____ #___# #___# #___#|#     #___# #___# #  ## #___# # ^_    #  '
+        ' ^#####^ |^^^^  ^^^^^  ^^^   ^^^  ^^^^ |^      ^^^   ^^^  ^   ^ ^^^^  ^   ^   ^  '
+    )
+    for ($i = 0; $i -lt $art.Count; $i++) {
+        $parts = $art[$i].Replace([char]'#',[char]0x2588).Replace([char]'^',[char]0x2580).Replace([char]'_',[char]0x2584).Split('|')
+        $mark = if ($Layout.Width -ge 84) { $parts[0] + '   ' } else { '' }
+        $pad = ' ' * [Math]::Floor(($Layout.Width - $mark.Length - 72) / 2)
+        Write-MenuRow $Layout @(('Red' + ($i + 1)), ($pad + $mark + $parts[1]), 'Label', ('  ' + $parts[2]))
+    }
+}
+
+function Show-DoctorPanel($Layout, $Tools, [string]$ScanError = '') {
+    # Leave a free column at the right edge to avoid auto-wrap in conhost.
+    $width = [Math]::Min(84, [Math]::Max(1, $Layout.Columns - 5))
+    $Layout.Width = $width
+    $Layout.Margin = ' ' * [Math]::Max(0, [Math]::Floor(($Layout.Columns - $width - 5) / 2))
+    $roomy = $Layout.Rows -ge 29 -and $width -ge 62
+    $plain = $Layout.Style -eq 'Plain'
+    $bar = if ($plain) { '-' } else { [string][char]0x2500 }
+    $rule = @('Accent', ($bar * [Math]::Min(5,$width)), 'Rule', ($bar * [Math]::Max(0, $width - 5)))
+    $title = 'BLOOD DOCTOR'
+    $tag = "  v$doctorVersion"
+    $platform = "Windows x64  /  Blood $version"
+    $gap = $width - $title.Length - $tag.Length - $platform.Length
+    if ($roomy) { Write-MenuRow $Layout }
+    Write-FoundryLogo $Layout
+    if ($Layout.Rows -ge 23) { Write-MenuRow $Layout }
+    if ($gap -ge 2) {
+        Write-MenuRow $Layout @('Label',$title,'Accent',$tag,'Muted',((' ' * $gap) + $platform))
+    } else {
+        Write-MenuRow $Layout @('Label',$title,'Accent',$tag)
+        Write-MenuRow $Layout @('Muted',$platform)
+    }
+    Write-MenuRow $Layout $rule
+    if ($roomy) { Write-MenuRow $Layout }
+    if ($ScanError) {
+        Write-MenuRow $Layout @('Warn','Scan failed. Choose 2 for details.')
+    } else {
+        $labels = @('Blood','Clang','lld-link','MSVC','Windows SDK')
+        $found = @(($Tools.Blood -and !$Tools.Conflict), $Tools.Clang, $Tools.Linker, $Tools.VC, $Tools.SDK)
+        $count = @($found | Where-Object { $_ }).Count
+        $state = if ($count -eq 5) { 'Good' } else { 'Warn' }
+        $summary = "$count/5 detected"
+        Write-MenuRow $Layout @('Muted', 'TOOLCHAIN'.PadRight([Math]::Max(9,$width - $summary.Length)), $state, $summary)
+        if ($width -lt 56) { $labels = @('Blood','Clang','LLD','MSVC','SDK') }
+        $min = ($labels -join '').Length + 10
+        $space = [Math]::Max(1,[Math]::Floor(($width - $min) / 4))
+        $line = @()
+        for ($i = 0; $i -lt 5; $i++) {
+            if ($i -gt 0) { $line += @('Text',(' ' * $space)) }
+            if ($found[$i]) {
+                $icon = if ($plain) { '+' } else { [string][char]0x25CF }
+                $line += @('Good', "$icon ", 'Text', $labels[$i])
+            } else { $line += @('Warn', ('! ' + $labels[$i])) }
+        }
+        if ($width -ge 34) { Write-MenuRow $Layout $line }
+        if ($Tools.Conflict) {
+            Write-MenuRow $Layout @('Warn','Check the Blood version with 6.')
+        } elseif ($count -lt 5) {
+            Write-MenuRow $Layout @('Warn','Choose 1 to review missing tools.')
+        }
+    }
+    Write-MenuRow $Layout
+    $items = @('Install or repair Blood','Check tools and paths','Compile and run a test','Test and rebuild Doctor',
+               'Save full JSON report','Show versions and paths','Open project folder','Open developer shell')
+    if ($width -ge 60) {
+        $col = [int][Math]::Floor(($width + 2) / 2)
+        Write-MenuRow $Layout @('Accent','SETUP & TESTS'.PadRight($col),'Accent','WORKSPACE')
+        if ($roomy) { Write-MenuRow $Layout }
+        for ($i = 0; $i -lt 4; $i++) {
+            if ($roomy -and $i -gt 0) { Write-MenuRow $Layout }
+            Write-MenuRow $Layout @('Key',('[' + ($i+1) + ']'),'Label',('  ' + $items[$i]).PadRight($col - 3),
+                                    'Key',('[' + ($i+5) + ']'),'Label',('  ' + $items[$i+4]))
+        }
+    } else {
+        for ($i = 0; $i -lt 8; $i++) {
+            Write-MenuRow $Layout @('Key',('[' + ($i+1) + ']'),'Text',('  ' + $items[$i]))
+        }
+    }
+    Write-MenuRow $Layout
+    Write-MenuRow $Layout $rule
+    $hint = if ($width -ge 48) { 'Pick a number and press Enter' } else { '0-8 + Enter' }
+    Write-MenuRow $Layout @('Key','[0]','Text','  Exit','Muted',$hint.PadLeft([Math]::Max(0,$width - 9)))
+    if ($roomy) { Write-MenuRow $Layout }
 }
 
 function Open-DeveloperShell {
@@ -462,31 +613,26 @@ function Start-Doctor([string]$Mode = $Action) {
 function Show-Menu {
     $actions = @('Exit','Install','Check','Smoke','Build','Report','Versions','Folder','Shell')
     while ($true) {
+        $layout = Get-MenuLayout
+        if ($layout.Interactive) { try { Clear-Host } catch { Write-Host '' } }
+        $tools = $null
+        $scanError = ''
+        try { $tools = Get-Tools } catch { $scanError = $_.Exception.Message }
+        Show-DoctorPanel $layout $tools $scanError
+        if ($scanError) { Write-Warning $scanError }
+        if ($tools -and $tools.Conflict) { Write-Warning $tools.Conflict }
+        do {
+            $key = Read-Host ($layout.Margin + '  > Select [0-8]')
+            if ($null -eq $key -or $key -eq '0') { return }
+            if ($key -notmatch '^[1-8]$') { Write-Host 'Choose 0 through 8.' -ForegroundColor Yellow }
+        } until ($key -match '^[1-8]$')
         Write-Host ''
-        Write-Host "  BLOODFOUNDRY    /    BLOOD DOCTOR  $doctorVersion" -ForegroundColor Cyan
-        Write-Host "  Windows x64          Blood $version"
-        Write-Host '  ---------------------------------------------------'
-        try { Show-Health (Get-Tools) } catch { Write-Warning $_.Exception.Message }
-        Write-Host @'
-
-   [1]  Install or repair Blood and build Doctor
-   [2]  Check tools and paths
-   [3]  Compile and run a test program
-   [4]  Run tests and rebuild Doctor
-   [5]  Save a full JSON report with a native test
-   [6]  Show versions and paths
-   [7]  Open the project folder
-   [8]  Open a verified Blood developer shell
-   [0]  Exit
-
-'@
-        $key = Read-Host '  Select a number [0-8]'
-        if ($null -eq $key -or $key -eq '0') { return }
-        if ($key -notmatch '^[1-8]$') { Write-Host 'Choose 0 through 8.'; continue }
+        Write-Host ('  BLOODFOUNDRY  /  ' + $actions[[int]$key].ToUpperInvariant()) -ForegroundColor Red
         try {
             if ($key -eq '7') { & (Join-Path $env:SystemRoot 'explorer.exe') $root }
             else { Start-Doctor $actions[[int]$key] }
         } catch { Write-Host ("[STOP] " + $_.Exception.Message) -ForegroundColor Red }
+        if ($layout.Interactive) { [void](Read-Host '  Press Enter to return to Blood Doctor') }
     }
 }
 
