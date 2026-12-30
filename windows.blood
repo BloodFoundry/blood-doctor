@@ -58,13 +58,22 @@ priv fn sdk_libs() -> str needs { std.sys.Env, std.sys.Fs } {
     find_pair(std.path.join(root, "Lib"), "um/x64/kernel32.lib", "ucrt/x64/ucrt.lib")
 }
 
+priv fn complete_crt(dir: str) -> bool needs { std.sys.Fs } {
+    has_pair(dir, "lib/x64/msvcrt.lib", "lib/x64/vcruntime.lib")
+        && file_present(std.path.join(dir, "lib/x64/legacy_stdio_definitions.lib"))
+}
+
 priv fn msvc_libs(vs: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let vc = env("VCToolsInstallDir")
-    let first = "lib/x64/msvcrt.lib"
-    let second = "lib/x64/vcruntime.lib"
-    if has_pair(vc, first, second) { return vc }
+    if complete_crt(vc) { return vc }
     if vs.is_empty() { return "" }
-    find_pair(std.path.join(vs, "VC/Tools/MSVC"), first, second)
+    let root = std.path.join(vs, "VC/Tools/MSVC")
+    let versions = std.sys.Fs.list(root) ?? { return "" }
+    for version in versions {
+        let candidate = std.path.join(root, version.name)
+        if complete_crt(candidate) { return candidate }
+    }
+    ""
 }
 
 priv fn windows_checks(mut rows: Vec<Check>, cc: str, vs: str) needs { std.sys.Env, std.sys.Fs } {
@@ -84,6 +93,6 @@ priv fn windows_checks(mut rows: Vec<Check>, cc: str, vs: str) needs { std.sys.E
     if vc.is_empty() {
         rows.push(warning("msvc", "Could not confirm x64 MSVC libraries", "Check Desktop development with C++ in Visual Studio Installer or try an x64 Developer Prompt."))
     } else {
-        rows.push(pass("msvc", vc))
+        rows.push(pass("msvc", "x64 CRT files at $vc (use --smoke to verify linking)"))
     }
 }

@@ -3,7 +3,8 @@
 param(
     [ValidateSet('Install','Check','Smoke','Build','Report','Versions')]
     [string]$Action = 'Install',
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [switch]$CI
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,7 @@ $archiveName = "blood-$version-windows-x86_64.zip"
 $archiveHash = '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b'
 $installerHash = 'f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af'
 $manifestHash = '4aeba791cf32f29ca111e3b9774d04d0cbb91a7f79244fd4e271384c8a890150'
-$doctorHash = 'd1b817aab02a3c2b6ea4b373e11f9dae75ee198f6bfa1cf88fbdfa388646e51b'
+$doctorHash = 'c93f3c4e4933debc8ccfdd4441efe7dff9ad24eab920b34b412483e50053b2c6'
 $installer = Join-Path $offline 'install.ps1'
 $archive = Join-Path $offline $archiveName
 $manifest = Join-Path $offline 'SHA256SUMS.txt'
@@ -78,87 +79,320 @@ function Invoke-DoctorAction([string]$Mode) {
         return
     }
     if ($Mode -eq 'Smoke') { & $doctor check --smoke } else { & $doctor check }
-    if ($LASTEXITCODE -ne 0) { exit 1 }
+    if ($LASTEXITCODE -ne 0) { throw "Doctor reported a failed check." }
 }
 
-if ($VerifyOnly -or ($Action -eq 'Install' -and (Test-Path -LiteralPath $offline))) {
-    Write-Host 'Checking the Blood release, installer and Blood Doctor preview...'
-    Assert-FileDigest $installer $installerHash
-    Assert-FileDigest $manifest $manifestHash
-    Assert-FileDigest $archive $archiveHash
-    Assert-FileDigest $portable $doctorHash
-    if ($VerifyOnly) { Write-Host 'All four file checks passed.'; return }
+# Discovery is read-only. Only this PowerShell process and its children receive
+# the selected compiler and library paths. Never store versioned VC paths globally.
+function Get-AppPath([string]$Name) {
+    $app = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($app) { return $app.Source }
 }
-if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
-    throw 'Run Setup from 64-bit PowerShell on x64 Windows 10 or 11.'
-}
-$bin = Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin'
-$compiler = Join-Path $bin 'blood.exe'
-$prior = Get-Command blood.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($Action -in @('Check','Smoke','Report','Versions')) {
-    if (!$prior -and (Test-Path -LiteralPath $compiler -PathType Leaf)) { $env:Path = "$bin;$env:Path" }
-    $env:BLOOD_OFFLINE = '1'
-    $env:BLOOD_TOOLCHAIN = 'local'
-    Push-Location -LiteralPath $root
-    try { Invoke-DoctorAction $Action } finally { Pop-Location }
-    return
-}
-if ($prior -and $prior.Source -ne $compiler) {
-    if ((Get-CompilerVersion $prior.Source) -ne $version) {
-        throw "Another Blood version is active at $($prior.Source). Leaving it unchanged. Select Blood $version before rebuilding."
+
+function Get-VSRoots {
+    if ($env:VSINSTALLDIR) { $env:VSINSTALLDIR }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        & $vswhere -products '*' -version '[17.0,)' -property installationPath -utf8
     }
-    $compiler = $prior.Source
-    $bin = Split-Path -Parent $compiler
-}
-if (Test-Path -LiteralPath $compiler -PathType Leaf) {
-    if ((Get-CompilerVersion $compiler) -ne $version) {
-        throw "Existing Blood version at $compiler left unchanged. This project pins $version."
+    foreach ($parent in $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
+        Get-Item -Path (Join-Path $parent 'Microsoft Visual Studio/*/*') -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSIsContainer -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Common7/Tools')) } |
+            ForEach-Object { $_.FullName }
     }
-    Write-Host "Reusing $compiler"
-} else {
-    if ($Action -eq 'Build') { throw 'No Blood compiler found. Select option 1 to install it.' }
-    Write-Host "Installing Blood $version for this Windows account and adding its bin folder to the user PATH."
-    if (Test-Path -LiteralPath $offline) {
-        & $installer -Version $version -ArchivePath $archive -ChecksumsPath $manifest -ExpectedSha256 $archiveHash
-    } else {
-        # Source-only checkout. Use the same pinned upstream installer and archive.
-        $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))
-        try {
-            $installer = Join-Path $scratch.FullName 'install.ps1'
-            Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile $installer
-            Assert-FileDigest $installer $installerHash
-            & $installer -Version $version -ExpectedSha256 $archiveHash
-        } finally {
-            Remove-Item -LiteralPath $scratch.FullName -Recurse -Force
+}
+
+function Find-LLVM([string[]]$VSRoots) {
+    $dirs = @()
+    if ($env:BLOOD_CC -and [IO.Path]::IsPathRooted($env:BLOOD_CC)) { $dirs += [IO.Path]::GetDirectoryName($env:BLOOD_CC) }
+    foreach ($tool in @(Get-Command clang.exe,lld-link.exe -All -CommandType Application -ErrorAction SilentlyContinue)) {
+        $dirs += [IO.Path]::GetDirectoryName($tool.Source)
+    }
+    $dirs += (Join-Path $env:ProgramFiles 'LLVM/bin')
+    $dirs += (Join-Path $env:LOCALAPPDATA 'Programs/LLVM/bin')
+    $dirs += (Join-Path $env:USERPROFILE 'scoop/apps/llvm/current/bin')
+    foreach ($vs in $VSRoots) { $dirs += (Join-Path $vs 'VC/Tools/Llvm/x64/bin') }
+    $cc = $null
+    $ld = $null
+    foreach ($dir in ($dirs | Where-Object { $_ } | Select-Object -Unique)) {
+        $c = Join-Path $dir 'clang.exe'
+        $l = Join-Path $dir 'lld-link.exe'
+        if (!$cc -and (Test-Path -LiteralPath $c -PathType Leaf)) {
+            try {
+                $banner = (& $c --version 2>&1 | Out-String)
+                if ($LASTEXITCODE -eq 0 -and $banner -match 'clang version (\d+)\.' -and [int]$Matches[1] -ge 16) { $cc = $c }
+            } catch { Write-Warning "Could not start $c" }
+        }
+        if (!$ld -and (Test-Path -LiteralPath $l -PathType Leaf)) {
+            try {
+                $banner = (& $l --version 2>&1 | Out-String)
+                if ($LASTEXITCODE -eq 0 -and $banner -match 'LLD\s+\d+') { $ld = $l }
+            } catch { Write-Warning "Could not start $l" }
+        }
+        if ($cc -and $ld) { break }
+    }
+    return @{ Clang=$cc; Linker=$ld }
+}
+
+function Test-Set([string]$Dir, [string[]]$Files) {
+    if (!$Dir) { return $false }
+    foreach ($file in $Files) {
+        if (!(Test-Path -LiteralPath (Join-Path $Dir $file) -PathType Leaf)) { return $false }
+    }
+    return $true
+}
+function Get-Versions([string]$Parent) {
+    Get-ChildItem -LiteralPath $Parent -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^\d+(\.\d+){1,3}$' } |
+        Sort-Object { [version]$_.Name } -Descending | ForEach-Object { $_.FullName }
+}
+function Find-Libraries([string[]]$VSRoots, [string[]]$SdkRoots) {
+    $vc = $null
+    $sdk = $null
+    $candidates = @()
+    if ($env:VCToolsInstallDir) { $candidates += $env:VCToolsInstallDir }
+    foreach ($vs in $VSRoots) { $candidates += @(Get-Versions (Join-Path $vs 'VC/Tools/MSVC')) }
+    foreach ($dir in $candidates) {
+        if (Test-Set (Join-Path $dir 'lib/x64') @('msvcrt.lib','vcruntime.lib','legacy_stdio_definitions.lib')) {
+            $vc = $dir
+            break
         }
     }
-}
-if ((Get-CompilerVersion $compiler) -ne $version) { throw "Expected Blood $version." }
-Write-Host "Verified Blood $version at $compiler"
-$env:Path = "$bin;$env:Path"
-$env:BLOOD_OFFLINE = '1'
-$env:BLOOD_TOOLCHAIN = 'local'
-Push-Location -LiteralPath $root
-try {
-    if ($Action -eq 'Install' -and (Test-Path -LiteralPath $portable)) {
-        Write-Host 'Initial toolchain check'
-        & $portable check
-        if ($LASTEXITCODE -ne 0) { Write-Warning 'The preview reported a problem. Attempting a native build for confirmation.' }
+    foreach ($base in $SdkRoots) {
+        if (!$base) { continue }
+        foreach ($dir in @(Get-Versions (Join-Path $base 'Lib'))) {
+            if (Test-Set $dir @('um/x64/kernel32.lib','ucrt/x64/ucrt.lib')) { $sdk = $dir; break }
+        }
+        if ($sdk) { break }
     }
-    Write-Host 'Checking and building Blood Doctor from source...'
-    & $compiler check
-    if ($LASTEXITCODE -ne 0) { throw 'Blood check failed.' }
-    & $compiler test
-    if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed. Check LLVM, MSVC x64 and the Windows SDK.' }
-    $out = Join-Path $root 'out'
-    New-Item -ItemType Directory -Force -Path $out | Out-Null
-    $doctor = Join-Path $out 'blood-doctor.exe'
-    & $compiler build --offline -o $doctor
-    if ($LASTEXITCODE -ne 0) { throw 'Build failed. Check LLVM, MSVC x64 and the Windows SDK.' }
-    & $doctor check --smoke
-    if ($LASTEXITCODE -ne 0) { throw 'The local build succeeded but diagnostics failed.' }
-    Write-Host "Ready. Run $doctor check --json"
-    Write-Host 'Open a new terminal for user PATH changes to take effect.'
-} finally {
-    Pop-Location
+    return @{ VC=$vc; SDK=$sdk }
 }
+function Get-Tools {
+    $vs = @(Get-VSRoots | Where-Object { $_ } | Select-Object -Unique)
+    $sdkRoots = @($env:WindowsSdkDir, (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10'))
+    $kits = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10 -ErrorAction SilentlyContinue
+    if ($kits) { $sdkRoots += $kits.KitsRoot10 }
+    $tools = (Find-LLVM $vs) + (Find-Libraries $vs $sdkRoots)
+    $tools.VS = $vs
+    $tools.Blood = Get-AppPath 'blood.exe'
+    if (!$tools.Blood) {
+        $exe = Join-Path $env:LOCALAPPDATA 'Programs/Blood/bin/blood.exe'
+        if (Test-Path -LiteralPath $exe -PathType Leaf) { $tools.Blood = $exe }
+    }
+    if ($tools.Blood -and (Get-CompilerVersion $tools.Blood) -ne $version) {
+        throw "Found a different Blood version at $($tools.Blood). Select $version before continuing. Your installation was left intact."
+    }
+    return $tools
+}
+
+function Use-Tools($Tools) {
+    $bins = @()
+    $libs = @()
+    foreach ($exe in $Tools.Blood,$Tools.Linker,$Tools.Clang) {
+        if ($exe) { $bins += [IO.Path]::GetDirectoryName($exe) }
+    }
+    if ($Tools.Clang) { $env:BLOOD_CC = $Tools.Clang }
+    if ($Tools.VC) {
+        $env:VCToolsInstallDir = $Tools.VC.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+        $libs += (Join-Path $Tools.VC 'lib/x64')
+        $bins += (Join-Path $Tools.VC 'bin/Hostx64/x64')
+    }
+    if ($Tools.SDK) {
+        $base = Split-Path -Parent (Split-Path -Parent $Tools.SDK)
+        $ver = Split-Path -Leaf $Tools.SDK
+        $env:WindowsSdkDir = $base + [IO.Path]::DirectorySeparatorChar
+        $env:WindowsSDKVersion = $ver + [IO.Path]::DirectorySeparatorChar
+        $env:UniversalCRTSdkDir = $env:WindowsSdkDir
+        $env:UCRTVersion = $ver
+        $bins += (Join-Path $base "bin/$ver/x64")
+        $libs += (Join-Path $Tools.SDK 'um/x64'),(Join-Path $Tools.SDK 'ucrt/x64')
+    }
+    if ($libs.Count) {
+        $env:LIB = (@($libs) + @($env:LIB) | Where-Object { $_ }) -join ';'
+        $env:LIBPATH = (@($libs) + @($env:LIBPATH) | Where-Object { $_ }) -join ';'
+    }
+    $env:Path = (@($bins) + @($env:Path) | Where-Object { $_ }) -join ';'
+    $env:BLOOD_OFFLINE = '1'
+    $env:BLOOD_TOOLCHAIN = 'local'
+}
+
+function Get-Missing($Tools) {
+    if (!$Tools.Clang) { 'Clang 16 or newer (LLVM)' }
+    if (!$Tools.Linker) { 'lld-link.exe (LLVM)' }
+    if (!$Tools.VC) { 'MSVC x64 C++ tools and runtime libraries (including legacy_stdio_definitions.lib)' }
+    if (!$Tools.SDK) { 'Windows 10 or 11 SDK with x64 UCRT and Windows import libraries' }
+    if (!$Tools.Blood) { "Blood $version (per-user install and user PATH)" }
+}
+
+function Install-Blood {
+    if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $installer)) {
+        Assert-FileDigest $installer $installerHash
+        Assert-FileDigest $manifest $manifestHash
+        Assert-FileDigest $archive $archiveHash
+        & $installer -Version $version -ArchivePath $archive -ChecksumsPath $manifest -ExpectedSha256 $archiveHash
+    } else {
+        $stage = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))
+        try {
+            $path = Join-Path $stage.FullName 'install.ps1'
+            Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile $path
+            Assert-FileDigest $path $installerHash
+            & $path -Version $version -ExpectedSha256 $archiveHash
+        } finally { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
+    }
+}
+function Assert-Installed([int]$Code,[string]$Label) {
+    if ($Code -in @(3010,1641)) { throw "$Label requires a restart. Restart Windows and select option 1 again." }
+    if ($Code -ne 0) { throw "$Label installer stopped (exit $Code). Check the message above and retry option 1." }
+}
+function Install-Required($Tools) {
+    $llvm = !$Tools.Clang -or !$Tools.Linker
+    $cpp = !$Tools.VC -or !$Tools.SDK
+    $vsSetup = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/setup.exe'
+    $modify = $cpp -and $Tools.VS.Count -gt 0 -and (Test-Path -LiteralPath $vsSetup -PathType Leaf)
+    if ($llvm -or ($cpp -and !$modify)) {
+        $winget = Get-AppPath 'winget.exe'
+        if (!$winget) { throw 'Windows App Installer (WinGet) is missing. Install or update App Installer in Microsoft Store, then select 1 again.' }
+    }
+    if ($llvm) {
+        Write-Host 'Installing LLVM.LLVM for x64...'
+        & $winget install --id LLVM.LLVM --exact --source winget --architecture x64
+        Assert-Installed $LASTEXITCODE 'LLVM'
+    }
+    if ($cpp) {
+        $components = @()
+        if (!$Tools.VC) { $components += '--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64' }
+        if (!$Tools.SDK) { $components += '--add Microsoft.VisualStudio.Component.Windows11SDK.26100' }
+        $flags = '--passive --norestart ' + ($components -join ' ')
+        if ($modify) {
+            $vsPath = $Tools.VS[0].TrimEnd('\')
+            if ($vsPath.Contains('"') -or !(Test-Path -LiteralPath $vsPath -PathType Container)) { throw 'Invalid Visual Studio installation path.' }
+            Write-Host "Adding missing components to $vsPath"
+            $arguments = 'modify --installPath "' + $vsPath + '" ' + $flags
+            $job = Start-Process -FilePath $vsSetup -WorkingDirectory $root -ArgumentList $arguments -Verb RunAs -Wait -PassThru
+            Assert-Installed $job.ExitCode 'Visual Studio'
+        } else {
+            Write-Host 'Installing Microsoft Visual Studio 2022 Build Tools...'
+            & $winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --source winget --override "--wait $flags"
+            Assert-Installed $LASTEXITCODE 'Build Tools'
+        }
+    }
+    if (!$Tools.Blood) { Install-Blood }
+}
+
+function Confirm-Repair($Tools) {
+    $missing = @(Get-Missing $Tools)
+    Write-Host 'Blood Doctor needs the following items to finish setup:' -ForegroundColor Yellow
+    foreach ($item in $missing) { Write-Host "  - $item" }
+    if (!$Tools.VC -or !$Tools.SDK) {
+        if ($Tools.VS.Count) { Write-Host "Visual Studio target: $($Tools.VS[0])" }
+        else { Write-Host 'This includes Visual Studio 2022 Build Tools.' }
+    }
+    if (!$Tools.Clang -or !$Tools.Linker -or !$Tools.VC -or !$Tools.SDK) {
+        Write-Host 'System components require internet and may ask for administrator approval.'
+    }
+    if ($CI) {
+        if ($missing.Count -eq 1 -and !$Tools.Blood) { return $true }
+        throw 'CI will not install system packages. Supply the listed prerequisites in the runner image.'
+    }
+    $answer = Read-Host 'Would you like to install them now? [Y/N]'
+    return $answer -in @('Y','yes')
+}
+
+# Test an isolated package before running every unit test. This exercises the
+# compiler and linker even when the diagnostic binary has not been built yet.
+function Test-NativeLink([string]$Compiler) {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('blood-doctor-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($dir)
+    try {
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText((Join-Path $dir 'package.blood'), 'Package { name: "doctor_probe", version: "0.1.0", entry: "doctor_probe.main" }' + [Environment]::NewLine, $utf8)
+        [IO.File]::WriteAllText((Join-Path $dir 'main.blood'), "namespace doctor_probe`npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(`"doctor-ok`")? }`n", $utf8)
+        Push-Location -LiteralPath $dir
+        try {
+            $exe = Join-Path $dir 'probe.exe'
+            $previous = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $log = (& $Compiler build --offline -o $exe 2>&1 | Out-String)
+                $rc = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $previous }
+            if ($rc -ne 0 -or !(Test-Path -LiteralPath $exe -PathType Leaf)) {
+                return "Native link failed. $log"
+            }
+            $actual = & $exe
+            if ($LASTEXITCODE -ne 0 -or "$actual" -ne 'doctor-ok') { return 'The native program did not return doctor-ok.' }
+            return ''
+        } finally { Pop-Location }
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
+}
+function Build-Doctor([string]$Compiler) {
+    Write-Host 'Running the Blood checks and unit tests...'
+    & $Compiler check
+    if ($LASTEXITCODE -ne 0) { throw 'Blood check failed. Review the compiler output above.' }
+    & $Compiler test
+    if ($LASTEXITCODE -ne 0) { throw 'A Blood test did not pass. See the test result above.' }
+    $out = Join-Path $root 'out'
+    [void][IO.Directory]::CreateDirectory($out)
+    $exe = Join-Path $out 'blood-doctor.exe'
+    & $Compiler build --offline -o $exe
+    if ($LASTEXITCODE -ne 0) { throw 'The Doctor build failed. See the compiler output above.' }
+    & $exe check --smoke
+    if ($LASTEXITCODE -ne 0) { throw 'Doctor built successfully but its diagnostic check failed.' }
+    Write-Host "Ready. Blood $version and Blood Doctor are working." -ForegroundColor Green
+    Write-Host "Doctor: $exe"
+}
+
+function Start-Doctor {
+    if ($VerifyOnly) {
+        Assert-FileDigest $installer $installerHash
+        Assert-FileDigest $manifest $manifestHash
+        Assert-FileDigest $archive $archiveHash
+        Assert-FileDigest $portable $doctorHash
+        Write-Host 'All four file checks passed.'
+        return
+    }
+    if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Run in 64-bit PowerShell on x64 Windows 10 or 11.' }
+    $tools = Get-Tools
+    if ($Action -in @('Report','Versions')) {
+        Use-Tools $tools
+        Invoke-DoctorAction $Action
+        return
+    }
+    $repaired = $false
+    while ($true) {
+        $missing = @(Get-Missing $tools)
+        if ($missing.Count) {
+            if ($repaired) { throw ('Still missing after installation: ' + ($missing -join ', ') + '. Check the installer output and any pending restart. No further installs attempted.') }
+            if (!(Confirm-Repair $tools)) { Write-Host 'Cancelled. No packages were installed.'; return }
+            Install-Required $tools
+            $repaired = $true
+            Write-Host 'Checking the installed tools again...'
+            $tools = Get-Tools
+            continue
+        }
+        Use-Tools $tools
+        Write-Host "Blood $version  $($tools.Blood)"
+        Write-Host "MSVC x64       $($tools.VC)"
+        Write-Host "Windows SDK    $($tools.SDK)"
+        Write-Host 'Checking native compilation and linking...'
+        $failure = Test-NativeLink $tools.Blood
+        if (!$failure) { break }
+        $tools = Get-Tools
+        if (!$repaired -and @(Get-Missing $tools).Count) { Write-Warning $failure; continue }
+        if ($failure -match 'legacy_stdio_definitions\.lib|msvcrt\.lib|vcruntime\.lib|kernel32\.lib|ucrt\.lib') {
+            Write-Warning "The x64 library files exist but the link failed. Selected LIB: $env:LIB"
+        }
+        throw $failure
+    }
+    Write-Host '[PASS] Native build and execution' -ForegroundColor Green
+    if ($Action -in @('Install','Build') -or $repaired -or
+        (!(Test-Path -LiteralPath $portable) -and !(Test-Path -LiteralPath (Join-Path $root 'out/blood-doctor.exe')))) {
+        Build-Doctor $tools.Blood
+    } elseif ($Action -eq 'Check') { Invoke-DoctorAction 'Check' }
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+Push-Location -LiteralPath $root
+try { Start-Doctor }
+catch { Write-Host ("[STOP] " + $_.Exception.Message) -ForegroundColor Red; exit 1 }
+finally { Pop-Location }

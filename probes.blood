@@ -26,7 +26,7 @@ priv fn banner(exe: str) -> str needs { std.sys.Process } {
 
 priv fn blood_check(exe: str, line: str) -> Check {
     if exe.is_empty() {
-        let fix = if std.os.windows() { "Run Setup.cmd and reopen your terminal." } else { "Install Blood and add it to PATH." }
+        let fix = if std.os.windows() { "Run Blood-Doctor.bat and choose option 1." } else { "Run bash Blood-Doctor.sh and choose option 1." }
         return failure("blood", "Compiler missing from PATH", fix)
     }
     let tokens = line.split(" ")
@@ -49,7 +49,7 @@ priv fn clang_check(exe: str, line: str) -> Check {
         if major >= 16 { return pass("clang", "$line at $exe") }
         if major > 0 { return failure("clang", line, "Upgrade LLVM to Clang 16 or newer.") }
     }
-    failure("clang", "No usable Clang version detected", "Install LLVM 16+ or point BLOOD_CC at clang.exe.")
+    failure("clang", "No usable Clang version detected", "Choose menu option 1 or set BLOOD_CC to Clang 16+.")
 }
 
 priv fn inspect(smoke: bool) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -87,7 +87,7 @@ priv fn explain_build(log: str) -> Check {
         return failure("native", "Windows SDK link error", "Check the Windows SDK and x64 LIB paths in an x64 Developer Prompt.")
     }
     if msg.contains("msvcrt.lib") || msg.contains("vcruntime.lib") || msg.contains("legacy_stdio_definitions.lib") {
-        return failure("native", "MSVC link error", "Add the x64 C++ build tools or check the active MSVC library path.")
+        return failure("native", "MSVC link error", "Run menu option 1 to load the x64 CRT and SDK paths and retry the link.")
     }
     if msg.contains("lld-link") {
         return failure("native", "Windows linker error", "Check lld-link and the x64 library paths.")

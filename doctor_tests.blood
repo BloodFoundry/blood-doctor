@@ -58,3 +58,21 @@ test "SDK and MSVC linker errors have different remedies" {
     assert explain_build("clang not found").detail == "Clang error"
     assert explain_build("unknown problem").status == "FAIL"
 }
+
+test "MSVC requires legacy stdio alongside both x64 runtime libraries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("vc/lib/x64")?
+        std.sys.write_text("vc/lib/x64/msvcrt.lib", "mock")?
+        std.sys.write_text("vc/lib/x64/vcruntime.lib", "mock")?
+        assert !complete_crt("vc")
+        std.sys.write_text("vc/lib/x64/legacy_stdio_definitions.lib", "mock")?
+        assert complete_crt("vc")
+    }
+}
+
+test "Missing legacy stdio points to the Windows setup path" {
+    let row = explain_build("lld-link: error: could not open 'legacy_stdio_definitions.lib'")
+    assert row.status == "FAIL"
+    assert row.id == "native"
+    assert row.fix.contains("option 1")
+}

@@ -1,63 +1,55 @@
-# Blood Doctor
+# Blood Doctor 0.2.0
 
-A Windows-first command-line diagnostic for [Blood](https://github.com/anomalyco/blood) built by BloodFoundry. This is an independent project. Version 0.1.0 is a preview targeting Blood 0.0.28.
+BloodFoundry's independent installer and diagnostic tool for [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). The diagnostic CLI is written in Blood. PowerShell and Bash handle setup so you can start without an existing compiler.
 
-## Windows 10 and 11 on x64
+## Get started
 
-1. Extract the complete kit to a writable local folder. The source checkout works too, with internet access.
-2. Review the setup files. Double-click **Blood-Doctor.bat**, press **1**, then **Y** from the extracted folder as your normal Windows user. If your device restricts scripts, follow its policy. For a downloaded ZIP, Windows may require reviewing and unblocking the trusted ZIP in its Properties before extracting it.
-3. Use the menu, or open a new terminal in the project folder to run the CLI directly.
+Download the matching archive from [Releases](https://github.com/BloodFoundry/blood-doctor/releases). Extract it into a **new, writable folder**. Keep the whole folder together. No separate repair download is needed.
+
+| System | Start here |
+| --- | --- |
+| Windows 10 or 11, x64 | Double-click **Blood-Doctor.bat**. |
+| Linux x86-64, glibc | Open a terminal in the extracted folder and run **bash Blood-Doctor.sh**. |
+
+Choose **1**. Doctor checks the machine first and lists the missing components. Answer **Y** to install them, or **N** to cancel. It rechecks the tools, runs the tests, builds the CLI and compiles and runs a small program. If a tool is still missing, Doctor stops with the remaining list. It never loops through repeated installation attempts. The optional WebAssembly linker does not block native builds.
+
+**Upgrading from 0.1.0** — Extract 0.2.0 separately. Run its launcher and press 1. Doctor reuses a matching Blood installation. You can keep your earlier source edits and reports in the old folder.
+
+## Menu
 
 | Key | Action |
 | --- | --- |
-| 1 | Install Blood 0.0.28 for this user and build Blood Doctor |
+| 1 | Install or repair the toolchain and build Doctor |
 | 2 | Check the toolchain |
-| 3 | Compile and run an isolated test program |
-| 4 | Test and rebuild Doctor without installing anything |
-| 5 | Save a timestamped JSON report in the reports folder |
-| 6 | Show tool versions and executable paths |
-| 7 | Open the project folder in Explorer |
+| 3 | Compile and run an isolated native test |
+| 4 | Run unit tests and rebuild |
+| 5 | Save a timestamped JSON report under reports/ |
+| 6 | Show tool versions and paths |
+| 7 | Open the project folder on Windows or print its path on Linux |
 | 0 | Exit |
 
-The standalone .bat distribution extracts its embedded source on option 1 to `%LOCALAPPDATA%\BloodFoundry\blood-doctor-0.1.0` and fetches the pinned official compiler if needed. Keep the launcher to reopen the menu. The repository and offline ZIP use their own folder instead. The offline ZIP also includes the compiler and a preview of the CLI. `Setup.cmd` is a direct installation shortcut for source checkouts and offline kits.
+Options 2–4 also offer setup if a prerequisite is missing. Options 5–7 never install packages. Reports can include local paths. Review them before sharing. Doctor sends no reports.
 
-```powershell
-blood --version
-.\out\blood-doctor.exe check --smoke
-.\out\blood-doctor.exe check --json
-```
+## Windows
 
-Setup verifies the release files, runs Anomaly's per-user installer, checks and tests the source, builds the CLI, and runs its isolated compile-and-run check. The installer adds the compiler's bin folder under `%LOCALAPPDATA%\Programs\Blood` to the user PATH. An existing 0.0.28 on PATH is reused. A conflicting compiler causes setup to stop before replacing it. The Doctor executable stays in the project. The setup script does not install system-wide dependencies, edit GitHub, or send diagnostic reports anywhere.
+Run as a regular user in Windows PowerShell 5.1 or newer. Doctor checks for the pinned compiler, Clang 16+, lld-link, MSVC runtime libraries and x64 Windows SDK libraries. It looks for a complete matching set, adds its paths to the current process, then links a test program before starting the unit tests. This handles cases where Visual Studio is installed but the linker cannot find msvcrt.lib, vcruntime.lib or legacy_stdio_definitions.lib.
 
-The offline kit contains an unsigned cross-built preview in `offline\blood-doctor.exe` for running even when a native build is impossible. For example, run `.\offline\blood-doctor.exe check` in a fresh terminal if setup stops after installing Blood. The CLI runs discovered compiler binaries with `--version` and may run Visual Studio's vswhere. Use a trusted PATH. Run `.\Setup.ps1 -VerifyOnly` to check kit hashes without installing.
+After approval, Doctor can install LLVM via WinGet and add missing components to Visual Studio 2022 or newer. If there is no suitable Visual Studio installation, it requests Visual Studio 2022 Build Tools via WinGet. These packages may need internet, disk space, administrator approval or a restart. Close Visual Studio before modifying it. If Windows asks for a restart, restart and run option 1 again.
 
-### If the build fails
+The upstream installer puts Blood under `%LOCALAPPDATA%\Programs\Blood` and adds its bin directory to the user PATH. Open a new terminal after installation. Visual Studio and LLVM overrides stay local to Doctor. If Windows restricts downloaded scripts, follow your device's policy and review the files before running them. Windows support in Blood 0.x is experimental.
 
-- **Clang / lld-link** — install [LLVM for Windows](https://github.com/llvm/llvm-project/releases) with Clang 16+ and lld-link. For a custom installation, put both on PATH or set BLOOD_CC to the full path to clang.exe.
-- **MSVC / SDK** — use [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++, MSVC x64 tools, and a Windows 10 or 11 SDK. Try the x64 Native Tools prompt. Re-run setup after installing prerequisites.
-- **wasm-ld** — optional for WebAssembly. Absence alone does not fail native checks.
-- Follow the [pinned upstream Windows guide](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md) for nonstandard environments. Native Windows support is experimental.
+## Linux
 
-## What it measures
+Requires x86-64 Linux with Bash, glibc, standard GNU utilities and a CPU supported by the upstream compiler. APT and DNF are supported for system packages. Doctor can request a compatible Clang, native build tools and archive utilities. Other distributions can use an existing Clang 16+ with a working C linker. Only the package manager uses sudo when needed. Run the launcher as your ordinary user.
 
-`check` reports Blood and Clang versions and looks for the Wasm linker. Windows builds also look for lld-link, matching x64 SDK import libraries and MSVC runtime libraries. Discovery considers PATH, BLOOD_CC, common LLVM and Scoop directories, and Visual Studio (VSINSTALLDIR or vswhere). A library detection warning can reflect a custom installation. It is not proof that linking fails.
+On a new Blood install, the upstream installer uses `~/.blood`. Doctor adds a guarded PATH entry to regular ~/.profile and ~/.bashrc files, skipping symbolic links. Open a new Bash session or run `export PATH="$HOME/.blood/bin:$PATH"`. Other shells may need an equivalent PATH setting.
 
-`--smoke` asks the discovered Blood compiler to build a tiny, dependency-free program offline in a fresh temporary directory. It runs the result and checks its output, with a 120-second build budget, a 10-second run budget and best-effort cleanup. Blood can populate its usual compiler cache. The check never builds the caller's project.
+## Distribution and development
 
-`--json` prints a single object with version, platform, passed, warnings, failed and checks. Reports include local paths. Review them before posting to a public issue. Exit codes are 0 for no failures, 1 for failed checks and 2 for invalid arguments. The CLI does not perform repairs.
+The release kits include a pinned compiler archive, upstream installer and checksum manifest. An existing compiler of another version is left in place and must be switched before proceeding. Source checkouts download the pinned upstream files on demand. The launchers verify SHA-256 before using installation files. An accepted system installation can change the machine even if a later step fails.
 
-## Development
+The bundled CLI in offline/ is for diagnostics before building. The Windows preview is unsigned and cross-compiled using Blood's Windows IR, Clang, LLD and MinGW-w64. Option 1 rebuilds for the host in out/. The Linux executable is built with Blood on x86-64 Linux. BloodFoundry code uses the MIT license. Bundled third-party components retain their own licenses and notices.
 
-```powershell
-blood check
-blood lint
-blood test
-blood build --offline -o blood-doctor.exe
-.\blood-doctor.exe check --smoke --json
-```
+To check an extracted kit without installing anything, run `./Setup.ps1 -VerifyOnly` in PowerShell or `bash Blood-Doctor.sh verify` on Linux. Run `./Test-Setup.ps1` in a fresh PowerShell process to test the Windows installer with simulated dependencies.
 
-On Linux use `blood build --offline -o blood-doctor` and `./blood-doctor check --smoke`. Linux checks skip Windows-specific probes. See main.blood for the CLI and report schema, probes.blood for process handling and windows.blood for platform discovery. Tests include simulated SDK layouts.
-
-## Distribution
-
-The source is MIT licensed. The offline folder is excluded from Git. It contains the unmodified official [0.0.28 archive and checksums](https://github.com/anomalyco/blood/releases/tag/v0.0.28), the [upstream installer](https://github.com/anomalyco/blood/blob/v0.0.28/tools/install/install.ps1) and its notices. The preview uses Blood's x86_64-pc-windows-msvc IR, Clang 19, LLD and MinGW-w64 runtime libraries. The regular Windows build uses the upstream MSVC toolchain. The preview was cross-compiled and inspected on Linux. Validate the native build on Windows before relying on this release.
+For a source checkout, use the launcher above or run `blood check`, `blood lint`, and `blood test`. The native CLI accepts `check`, `check --smoke`, and `check --json`. Use `out/blood-doctor` on Linux or `out\blood-doctor.exe` on Windows. Direct CLI checks never install software. Exit codes are 0 for success, 1 for failed checks and 2 for invalid arguments.
