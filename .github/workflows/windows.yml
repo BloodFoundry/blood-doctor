@@ -1,4 +1,4 @@
-name: Windows x64
+name: Native checks
 on:
   push:
   pull_request:
@@ -6,23 +6,43 @@ on:
 permissions:
   contents: read
 jobs:
-  native:
+  windows:
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install pinned Blood and run local checks
-        shell: pwsh
-        run: ./Setup.ps1
-      - name: Validate JSON and exit status
+      - name: Test missing dependencies, x64 paths and consent
+        shell: powershell
+        run: ./Test-Setup.ps1
+      - name: Install Blood and exercise the native Windows build
+        shell: powershell
+        run: ./Setup.ps1 -CI
+      - name: Check diagnostic JSON
         shell: pwsh
         run: |
           $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
           blood lint
           if ($LASTEXITCODE -ne 0) { throw 'Lint failed' }
-          $report = & .\out\blood-doctor.exe check --json --smoke | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $report.platform -ne 'windows' -or $report.failed -ne 0) { throw 'Report failed' }
-          $native = @($report.checks | Where-Object { $_.id -eq 'native' -and $_.status -eq 'PASS' })
-          if ($native.Count -ne 1) { throw 'Missing native smoke test' }
+          ./Setup.ps1 -Action Report
+          $file = Get-ChildItem reports/*.report.json | Select-Object -First 1
+          $report = Get-Content -Raw $file.FullName | ConvertFrom-Json
+          if ($report.platform -ne 'windows' -or $report.failed -ne 0) { throw 'Invalid Windows report' }
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test a clean install and a second run
+        shell: bash
+        run: |
+          export HOME="$(mktemp -d)"
+          bash Blood-Doctor.sh install <<< N && exit 1 || test "$?" -eq 2
+          test ! -e "$HOME/.blood"
+          bash Blood-Doctor.sh install <<< Y
+          bash Blood-Doctor.sh build </dev/null
+          bash Blood-Doctor.sh report
+          python3 -c 'import json,glob; r=json.load(open(glob.glob("reports/*.report.json")[0])); assert r["platform"]=="linux" and not r["failed"]'
