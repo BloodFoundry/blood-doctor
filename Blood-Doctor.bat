@@ -1,46 +1,61 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-title Blood Doctor 0.2.0 - BloodFoundry
+title Blood Doctor 0.3.0 - BloodFoundry
 set "BD_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%~dp0Setup.ps1" goto incomplete
 if not exist "%BD_PS%" goto incomplete
-:menu
-cls
-echo(
-echo   BLOODFOUNDRY    /    BLOOD DOCTOR  0.2.0
-echo   -------------------------------------------------
-echo   Windows x64                         Blood 0.0.28
-echo(
-echo    [1]  Install or repair Blood and build Doctor
-echo    [2]  Check the toolchain
-echo    [3]  Compile and run a test program
-echo    [4]  Run unit tests and rebuild Blood Doctor
-echo    [5]  Save a diagnostic report as JSON
-echo    [6]  Show versions and paths
-echo    [7]  Open the project folder
-echo    [0]  Exit
-echo(
-"%SystemRoot%\System32\choice.exe" /C 12345670 /N /M "  Select a number [0-7]  "
-set "key=%errorlevel%"
-set "mode="
-if "%key%"=="8" exit /b 0
-if "%key%"=="7" goto folder
-if "%key%"=="1" set "mode=Install"
-if "%key%"=="2" set "mode=Check"
-if "%key%"=="3" set "mode=Smoke"
-if "%key%"=="4" set "mode=Build"
-if "%key%"=="5" set "mode=Report"
-if "%key%"=="6" set "mode=Versions"
-if not defined mode exit /b 1
-echo(
-"%BD_PS%" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Setup.ps1" -Action %mode%
-echo(
-echo   Press a key to return to the menu.
-pause >nul
-goto menu
-:folder
-start "" "%SystemRoot%\explorer.exe" "%~dp0."
-goto menu
+set "BD_ROOT=%~dp0."
+set "BD_ACTION=Menu"
+rem Check only the scripts needed for this session.
+"%BD_PS%" -NoLogo -NoProfile -Command ^
+  "$ErrorActionPreference = 'Stop';" ^
+  "try {" ^
+  "    $policy = Get-ExecutionPolicy;" ^
+  "    $configured = @(Get-ExecutionPolicy -List | Where-Object { $_.ExecutionPolicy -ne 'Undefined' });" ^
+  "    if (($policy -eq 'Restricted' -and $configured.Count) -or $policy -eq 'AllSigned') {" ^
+  "        Write-Host ('[STOP] Your PowerShell policy is ' + $policy + '. This release contains unsigned scripts.');" ^
+  "        Write-Host 'Please use an approved signed copy or contact the administrator. No settings have been changed.';" ^
+  "        exit 1;" ^
+  "    };" ^
+  "    $root = $env:BD_ROOT;" ^
+  "    $files = @('Setup.ps1');" ^
+  "    $installer = Join-Path $root 'offline/install.ps1';" ^
+  "    if ($env:BD_ACTION -notin 'Versions','Report' -and (Test-Path -LiteralPath $installer -PathType Leaf) -and !(Get-Command blood.exe -CommandType Application -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs/Blood/bin/blood.exe') -PathType Leaf)) {" ^
+  "        $files += 'offline/install.ps1';" ^
+  "    };" ^
+  "    $known = @{'Setup.ps1' = @('a8c602721f2970b708b33cac3e21458c2d6ee76da1a02e18bececeaea308a4ae','8d93da3cb334afda9e01be6aeaec3936386d0ac2ccdd7e6723c84c3fd84ea309'); 'offline/install.ps1' = @('f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af')};" ^
+  "    $marked = @();" ^
+  "    foreach ($name in $files) {" ^
+  "        $path = Join-Path $root $name;" ^
+  "        $item = Get-Item -LiteralPath $path -Force;" ^
+  "        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ('Expected a regular file: ' + $path) };" ^
+  "        $zone = Get-Content -LiteralPath $path -Stream Zone.Identifier -ErrorAction SilentlyContinue;" ^
+  "        if ($zone -match '\A\s*ZoneId\s*=\s*[34]\s*$') {" ^
+  "            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash;" ^
+  "            if ($hash -notin $known[$name]) { throw ('Downloaded script differs from the 0.3.0 release: ' + $path + '. Extract a fresh verified copy.') };" ^
+  "            $marked += $name;" ^
+  "        };" ^
+  "    };" ^
+  "    if ($marked.Count) {" ^
+  "        Write-Host 'Windows marked these scripts as downloaded. Their SHA-256 checksums match Blood Doctor 0.3.0.' -ForegroundColor Yellow;" ^
+  "        foreach ($name in $marked) { Write-Host ('  ' + (Join-Path $root $name)) };" ^
+  "        Write-Host 'These scripts are unsigned. Review the listed files and their source before approving.';" ^
+  "        $answer = Read-Host 'Do you trust and want to unblock only the listed scripts? [Y/N]';" ^
+  "        if ($answer -notin @('Y','Yes')) { Write-Host 'Cancelled. No files were unblocked.'; exit 2 };" ^
+  "        foreach ($name in $marked) {" ^
+  "            $path = Join-Path $root $name;" ^
+  "            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -notin $known[$name]) { throw 'Script changed during review. Stopping.' };" ^
+  "            Unblock-File -LiteralPath $path -ErrorAction Stop;" ^
+  "        };" ^
+  "    };" ^
+  "    exit 0;" ^
+  "} catch { Write-Host ('[STOP] ' + $_.Exception.Message) -ForegroundColor Red; exit 1 };"
+if errorlevel 1 goto done
+"%BD_PS%" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Setup.ps1" -Action Menu
+:done
+set "BD_RC=%errorlevel%"
+if not "%BD_RC%"=="0" pause
+exit /b %BD_RC%
 :incomplete
 echo Extract the full Windows ZIP first. Windows PowerShell 5.1 and Setup.ps1 are required.
 pause

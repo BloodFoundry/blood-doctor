@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Install','Check','Smoke','Build','Report','Versions')]
+    [ValidateSet('Install','Check','Smoke','Build','Report','Versions','Shell','Menu')]
     [string]$Action = 'Install',
     [switch]$VerifyOnly,
     [switch]$CI
@@ -11,11 +11,14 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $offline = Join-Path $root 'offline'
 $version = '0.0.28'
+$doctorVersion = '0.3.0'
+$originalOffline = $env:BLOOD_OFFLINE
+$originalToolchain = $env:BLOOD_TOOLCHAIN
 $archiveName = "blood-$version-windows-x86_64.zip"
 $archiveHash = '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b'
 $installerHash = 'f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af'
 $manifestHash = '4aeba791cf32f29ca111e3b9774d04d0cbb91a7f79244fd4e271384c8a890150'
-$doctorHash = 'c93f3c4e4933debc8ccfdd4441efe7dff9ad24eab920b34b412483e50053b2c6'
+$doctorHash = '480a64a6f4499b448dab05297ac5719c7869c88e1361e7cbe0e4474fa4011240'
 $installer = Join-Path $offline 'install.ps1'
 $archive = Join-Path $offline $archiveName
 $manifest = Join-Path $offline 'SHA256SUMS.txt'
@@ -66,16 +69,21 @@ function Invoke-DoctorAction([string]$Mode) {
     }
     $doctor = Get-DoctorPath
     if ($Mode -eq 'Report') {
-        $raw = & $doctor check --json
+        $raw = & $doctor check --smoke --json
         $code = $LASTEXITCODE
         $report = $raw | ConvertFrom-Json -ErrorAction Stop
-        if ($null -eq $report -or !$report.checks -or $code -notin @(0,1)) { throw 'Could not produce valid diagnostic JSON.' }
+        if ($null -eq $report -or !$report.checks -or !$report.native_status -or $code -notin @(0,1)) { throw 'Could not produce valid diagnostic JSON.' }
         $dir = Join-Path $root 'reports'
         [void][IO.Directory]::CreateDirectory($dir)
         $path = Join-Path $dir ("doctor-{0}.report.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
         [IO.File]::WriteAllText($path, ($report | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
         Write-Host "Saved $path"
+        Write-Host "Native build and run   $($report.native_status)"
         Write-Host "$($report.failed) failed, $($report.warnings) warnings. Review paths before sharing."
+        foreach ($item in $report.checks) {
+            if ($item.status -eq 'FAIL') { Write-Host "$($item.code)  $($item.detail)  $($item.fix)" -ForegroundColor Yellow }
+        }
+        if ($code -ne 0 -or $report.native_status -ne 'PASS') { throw 'Saved a report with failed or skipped checks.' }
         return
     }
     if ($Mode -eq 'Smoke') { & $doctor check --smoke } else { & $doctor check }
@@ -179,10 +187,21 @@ function Get-Tools {
         $exe = Join-Path $env:LOCALAPPDATA 'Programs/Blood/bin/blood.exe'
         if (Test-Path -LiteralPath $exe -PathType Leaf) { $tools.Blood = $exe }
     }
-    if ($tools.Blood -and (Get-CompilerVersion $tools.Blood) -ne $version) {
-        throw "Found a different Blood version at $($tools.Blood). Select $version before continuing. Your installation was left intact."
+    $tools.Conflict = ''
+    if ($tools.Blood) {
+        try {
+            $installed = Get-CompilerVersion $tools.Blood
+            if ($installed -ne $version) {
+                $tools.Conflict = "BD-1007  Found Blood $installed at $($tools.Blood). Select $version on PATH. Existing version left intact."
+            }
+        } catch { $tools.Conflict = "BD-1001  $($_.Exception.Message)" }
     }
     return $tools
+}
+
+function Merge-Paths([string[]]$First, [string]$Existing, [char]$Separator) {
+    $items = @($First) + @($Existing.Split($Separator))
+    return ($items | Where-Object { $_ } | Select-Object -Unique) -join $Separator
 }
 
 function Use-Tools($Tools) {
@@ -208,20 +227,20 @@ function Use-Tools($Tools) {
         $libs += (Join-Path $Tools.SDK 'um/x64'),(Join-Path $Tools.SDK 'ucrt/x64')
     }
     if ($libs.Count) {
-        $env:LIB = (@($libs) + @($env:LIB) | Where-Object { $_ }) -join ';'
-        $env:LIBPATH = (@($libs) + @($env:LIBPATH) | Where-Object { $_ }) -join ';'
+        $env:LIB = Merge-Paths $libs $env:LIB ';'
+        $env:LIBPATH = Merge-Paths $libs $env:LIBPATH ';'
     }
-    $env:Path = (@($bins) + @($env:Path) | Where-Object { $_ }) -join ';'
+    $env:Path = Merge-Paths $bins $env:Path ([IO.Path]::PathSeparator)
     $env:BLOOD_OFFLINE = '1'
     $env:BLOOD_TOOLCHAIN = 'local'
 }
 
 function Get-Missing($Tools) {
-    if (!$Tools.Clang) { 'Clang 16 or newer (LLVM)' }
-    if (!$Tools.Linker) { 'lld-link.exe (LLVM)' }
-    if (!$Tools.VC) { 'MSVC x64 C++ tools and runtime libraries (including legacy_stdio_definitions.lib)' }
-    if (!$Tools.SDK) { 'Windows 10 or 11 SDK with x64 UCRT and Windows import libraries' }
-    if (!$Tools.Blood) { "Blood $version (per-user install and user PATH)" }
+    if (!$Tools.Clang) { 'BD-1002  Clang 16 or newer (LLVM)' }
+    if (!$Tools.Linker) { 'BD-1003  lld-link.exe (LLVM)' }
+    if (!$Tools.VC) { 'BD-1004  MSVC x64 C++ tools and runtime libraries (including legacy_stdio_definitions.lib)' }
+    if (!$Tools.SDK) { 'BD-1005  Windows 10 or 11 SDK with x64 UCRT and Windows import libraries' }
+    if (!$Tools.Blood) { "BD-1001  Blood $version (per-user install and user PATH)" }
 }
 
 function Install-Blood {
@@ -287,9 +306,14 @@ function Confirm-Repair($Tools) {
         if ($Tools.VS.Count) { Write-Host "Visual Studio target: $($Tools.VS[0])" }
         else { Write-Host 'This includes Visual Studio 2022 Build Tools.' }
     }
+    if (!$Tools.Clang -or !$Tools.Linker) { Write-Host 'LLVM will be requested once through WinGet.' }
+    if (!$Tools.Blood) {
+        if (Test-Path -LiteralPath $archive) { Write-Host 'Blood source: bundled archive. Per-user install.' }
+        else { Write-Host 'Blood source: pinned upstream download. Per-user install.' }
+    }
     if (!$Tools.Clang -or !$Tools.Linker -or !$Tools.VC -or !$Tools.SDK) {
         Write-Host 'System components require internet and may ask for administrator approval.'
-    }
+    } else { Write-Host 'No system packages or administrator rights required.' }
     if ($CI) {
         if ($missing.Count -eq 1 -and !$Tools.Blood) { return $true }
         throw 'CI will not install system packages. Supply the listed prerequisites in the runner image.'
@@ -342,7 +366,43 @@ function Build-Doctor([string]$Compiler) {
     Write-Host "Doctor: $exe"
 }
 
-function Start-Doctor {
+function Show-Health($Tools) {
+    $missing = @(Get-Missing $Tools)
+    if ($Tools.Conflict) { Write-Host "  $($Tools.Conflict)" -ForegroundColor Yellow }
+    if ($missing.Count) {
+        Write-Host '  Setup needed. Select 1 to review repairs.' -ForegroundColor Yellow
+        foreach ($item in $missing) { Write-Host "    $item" }
+    } elseif (!$Tools.Conflict) {
+        Write-Host '  Found Blood, Clang, lld-link, MSVC x64 and Windows SDK.' -ForegroundColor Green
+        if ((Join-Path $Tools.VC 'lib/x64') -notin ($env:LIB -split ';')) {
+            Write-Host '  Doctor will load x64 libraries for this session.'
+        }
+        Write-Host '  Select 3 to verify a native build or 8 to start coding.'
+    }
+}
+
+function Open-DeveloperShell {
+    # Keep the caller's network and version preferences while using the selected paths.
+    $env:BLOOD_OFFLINE = $originalOffline
+    $env:BLOOD_TOOLCHAIN = $originalToolchain
+    Write-Host "Blood $version developer shell. Type exit to return." -ForegroundColor Cyan
+    Write-Host 'Try blood --version, blood check or blood test.'
+    & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoLogo -NoProfile
+}
+
+function Get-LinkAdvice([string]$Log) {
+    if ($Log -match 'legacy_stdio_definitions\.lib|msvcrt\.lib|vcruntime\.lib') {
+        return 'BD-1004  MSVC x64 runtime link failed. Check the selected VC toolset and LIB paths.'
+    }
+    if ($Log -match 'kernel32\.lib|ucrt\.lib') {
+        return 'BD-1005  Windows SDK link failed. Check the matching x64 UM and UCRT libraries.'
+    }
+    if ($Log -match 'lld-link') { return 'BD-1003  Check lld-link.exe with option 6.' }
+    if ($Log -match 'clang') { return 'BD-1002  Check Clang 16+ and BLOOD_CC with option 6.' }
+    return 'BD-1010  The native test failed. Check the compiler output below.'
+}
+
+function Start-Doctor([string]$Mode = $Action) {
     if ($VerifyOnly) {
         Assert-FileDigest $installer $installerHash
         Assert-FileDigest $manifest $manifestHash
@@ -352,14 +412,16 @@ function Start-Doctor {
         return
     }
     if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Run in 64-bit PowerShell on x64 Windows 10 or 11.' }
+    if ($Mode -eq 'Menu') { Show-Menu; return }
     $tools = Get-Tools
-    if ($Action -in @('Report','Versions')) {
+    if ($Mode -in @('Report','Versions')) {
         Use-Tools $tools
-        Invoke-DoctorAction $Action
+        Invoke-DoctorAction $Mode
         return
     }
     $repaired = $false
     while ($true) {
+        if ($tools.Conflict) { throw $tools.Conflict }
         $missing = @(Get-Missing $tools)
         if ($missing.Count) {
             if ($repaired) { throw ('Still missing after installation: ' + ($missing -join ', ') + '. Check the installer output and any pending restart. No further installs attempted.') }
@@ -371,6 +433,10 @@ function Start-Doctor {
             continue
         }
         Use-Tools $tools
+        if ($Mode -eq 'Check' -and !$repaired -and ((Test-Path -LiteralPath $portable) -or (Test-Path -LiteralPath (Join-Path $root 'out/blood-doctor.exe')))) {
+            Invoke-DoctorAction 'Check'
+            return
+        }
         Write-Host "Blood $version  $($tools.Blood)"
         Write-Host "MSVC x64       $($tools.VC)"
         Write-Host "Windows SDK    $($tools.SDK)"
@@ -379,16 +445,49 @@ function Start-Doctor {
         if (!$failure) { break }
         $tools = Get-Tools
         if (!$repaired -and @(Get-Missing $tools).Count) { Write-Warning $failure; continue }
-        if ($failure -match 'legacy_stdio_definitions\.lib|msvcrt\.lib|vcruntime\.lib|kernel32\.lib|ucrt\.lib') {
-            Write-Warning "The x64 library files exist but the link failed. Selected LIB: $env:LIB"
+        $advice = Get-LinkAdvice $failure
+        if ($advice -match 'BD-100[45]') {
+            Write-Warning "The x64 library files exist. Selected LIB: $env:LIB"
         }
-        throw $failure
+        throw ($advice + [Environment]::NewLine + $failure)
     }
     Write-Host '[PASS] Native build and execution' -ForegroundColor Green
-    if ($Action -in @('Install','Build') -or $repaired -or
+    if ($Mode -in @('Install','Build') -or $repaired -or
         (!(Test-Path -LiteralPath $portable) -and !(Test-Path -LiteralPath (Join-Path $root 'out/blood-doctor.exe')))) {
         Build-Doctor $tools.Blood
-    } elseif ($Action -eq 'Check') { Invoke-DoctorAction 'Check' }
+    }
+    if ($Mode -eq 'Shell') { Open-DeveloperShell }
+}
+
+function Show-Menu {
+    $actions = @('Exit','Install','Check','Smoke','Build','Report','Versions','Folder','Shell')
+    while ($true) {
+        Write-Host ''
+        Write-Host "  BLOODFOUNDRY    /    BLOOD DOCTOR  $doctorVersion" -ForegroundColor Cyan
+        Write-Host "  Windows x64          Blood $version"
+        Write-Host '  ---------------------------------------------------'
+        try { Show-Health (Get-Tools) } catch { Write-Warning $_.Exception.Message }
+        Write-Host @'
+
+   [1]  Install or repair Blood and build Doctor
+   [2]  Check tools and paths
+   [3]  Compile and run a test program
+   [4]  Run tests and rebuild Doctor
+   [5]  Save a full JSON report with a native test
+   [6]  Show versions and paths
+   [7]  Open the project folder
+   [8]  Open a verified Blood developer shell
+   [0]  Exit
+
+'@
+        $key = Read-Host '  Select a number [0-8]'
+        if ($null -eq $key -or $key -eq '0') { return }
+        if ($key -notmatch '^[1-8]$') { Write-Host 'Choose 0 through 8.'; continue }
+        try {
+            if ($key -eq '7') { & (Join-Path $env:SystemRoot 'explorer.exe') $root }
+            else { Start-Doctor $actions[[int]$key] }
+        } catch { Write-Host ("[STOP] " + $_.Exception.Message) -ForegroundColor Red }
+    }
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }

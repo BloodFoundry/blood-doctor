@@ -76,3 +76,38 @@ test "Missing legacy stdio points to the Windows setup path" {
     assert row.id == "native"
     assert row.fix.contains("option 1")
 }
+
+test "File discovery does not claim a successful build" {
+    let report = summary([pass("blood", "installed")])
+    assert report.native_status == "NOT_RUN"
+    assert pretty(report).contains("option 3")
+}
+
+test "Native verification distinguishes skipped and completed builds" {
+    let skipped = summary([failure("blood", "absent", "install"), warning("native", "missing compiler", "retry")])
+    assert skipped.native_status == "SKIPPED"
+    assert skipped.failed == 1
+    assert summary([pass("native", "ran")]).native_status == "PASS"
+}
+
+test "Native failures survive the JSON round trip with a remedy" {
+    let report = summary([pass("msvc", "files found"), explain_build("could not open msvcrt.lib")])
+    let copy: Report = std.json.decode(std.json.encode(report))?
+    assert copy.native_status == "FAIL"
+    assert copy.failed == 1
+    assert copy.checks[1].code == "BD-1004"
+    assert pretty(copy).contains("BD-1004")
+}
+
+test "Link failures take precedence over generic Clang banners" {
+    assert explain_build("clang: error: linker command failed").code == "BD-1008"
+    assert explain_build("lld-link: cannot open KERNEL32.LIB").code == "BD-1005"
+    assert explain_build("lld-link not found").code == "BD-1003"
+    assert explain_build("could not start clang.exe").code == "BD-1002"
+}
+
+test "Version conflicts are different from a missing compiler" {
+    assert blood_check("", "").code == "BD-1001"
+    assert blood_check("blood", "blood 0.0.27").code == "BD-1007"
+    assert blood_check("blood", "blood 0.0.28").code.is_empty()
+}

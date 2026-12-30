@@ -23,11 +23,15 @@ try {
     New-TestFile (Join-Path $sdkDir 'ucrt/x64/ucrt.lib')
     $libs = Find-Libraries @($vs) @($sdk)
     Assert-True ($libs.VC -and $libs.SDK) 'Complete libraries missed'
-    $base = $libs + @{Blood='';Clang='';Linker='';VS=@($vs)}
+    $base = $libs + @{Blood='';Clang='';Linker='';Conflict='';VS=@($vs)}
     $env:LIB = 'retain_this'
     Use-Tools $base
     $expected = @($vcDir, (Join-Path $sdkDir 'um/x64'), (Join-Path $sdkDir 'ucrt/x64'), 'retain_this') -join ';'
     Assert-True ($env:LIB -eq $expected) "Incorrect link paths: $env:LIB"
+    Use-Tools $base
+    Assert-True ($env:LIB -eq $expected) 'Repeat discovery duplicated x64 libraries'
+    Assert-True ((Get-LinkAdvice 'fatal error: KERNEL32.LIB') -match 'BD-1005') 'SDK fix missing'
+    Assert-True ((Get-LinkAdvice 'lld-link: could not open msvcrt.lib') -match 'BD-1004') 'MSVC fix missing'
     Assert-True (@(Get-Missing $base).Count -eq 3) 'Incomplete dependency list'
     $script:bad = $base.Clone()
     $script:good = $base + @{}
@@ -60,5 +64,30 @@ try {
         if ($_.Exception.Message -notmatch 'Still missing') { throw }
     }
     Assert-True ($installs -eq 2 -and $builds -eq 2 -and $prompts -eq 3) 'Unexpected retry loop'
-    Write-Host 'PASS: x64 paths, dependency list, decline, accept, retry, reuse, stop.'
+    $script:state = $good.Clone()
+    $script:state.Conflict = 'BD-1007 test'
+    try { Start-Doctor; throw 'Conflict not caught' } catch {
+        if ($_.Exception.Message -notmatch 'BD-1007') { throw }
+    }
+    $script:state = $good
+    $script:shells = 0
+    $script:linkError = 'lld-link: msvcrt.lib'
+    function Test-NativeLink($Compiler) { return $script:linkError }
+    function Open-DeveloperShell {
+        Assert-True ($env:BLOOD_CC -eq $good.Clang -and $env:LIB -eq $expected) 'Developer shell has wrong paths'
+        $script:shells++
+    }
+    try { Start-Doctor 'Shell'; throw 'Shell opened with a link failure' } catch {
+        if ($_.Exception.Message -notmatch 'BD-1004') { throw }
+    }
+    Assert-True ($shells -eq 0) 'Shell opened after native failure'
+    $script:linkError = ''
+    $script:keys = [Collections.Generic.Queue[string]]::new()
+    $keys.Enqueue('8')
+    $keys.Enqueue('0')
+    function Read-Host($Prompt) { return $script:keys.Dequeue() }
+    Start-Doctor 'Menu'
+    Assert-True ($shells -eq 1 -and $keys.Count -eq 0) 'Menu failed to open shell and return'
+    Assert-True ($installs -eq 2 -and $prompts -eq 3) 'Unexpected reinstall or prompt'
+    Write-Host 'PASS: x64 paths, consent, retry limit, version conflict, library errors, menu and developer shell.'
 } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -Recurse -Force -LiteralPath $temp } }

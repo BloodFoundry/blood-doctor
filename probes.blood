@@ -56,8 +56,12 @@ priv fn inspect(smoke: bool) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.
     let rows: Vec<Check> = []
     let compiler = locate("blood")
     let blood = blood_check(compiler, banner(compiler))
-    let can_build = blood.status != "FAIL"
-    rows.push(move blood)
+    let can_build = blood.status == "PASS"
+    if smoke && blood.status == "WARN" {
+        rows.push(Check { id: "blood", code: "BD-1007", status: "FAIL", detail: blood.detail.clone(), fix: blood.fix.clone() })
+    } else {
+        rows.push(move blood)
+    }
     let vs = if std.os.windows() { vs_install() } else { "" }
     let override = env("BLOOD_CC")
     let cc = if override.is_empty() { find_tool("clang", "", vs) } else { locate(override) }
@@ -75,7 +79,7 @@ priv fn inspect(smoke: bool) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.
         if can_build {
             rows.push(smoke_test(compiler) ?? failure("native", "Temporary project error", "Check temporary directory permissions."))
         } else {
-            rows.push(warning("native", "Skipped because Blood is unavailable", "Fix the compiler check first."))
+            rows.push(warning("native", "Skipped because the pinned Blood compiler is unavailable", "Fix the compiler check first."))
         }
     }
     summary(move rows)
@@ -84,16 +88,19 @@ priv fn inspect(smoke: bool) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.
 priv fn explain_build(log: str) -> Check {
     let msg = std.text.ascii_lower_str(log)
     if msg.contains("kernel32.lib") || msg.contains("ucrt.lib") {
-        return failure("native", "Windows SDK link error", "Check the Windows SDK and x64 LIB paths in an x64 Developer Prompt.")
+        return link_failure("BD-1005", "Windows SDK link error", "Check the Windows SDK and x64 LIB paths in an x64 Developer Prompt.")
     }
     if msg.contains("msvcrt.lib") || msg.contains("vcruntime.lib") || msg.contains("legacy_stdio_definitions.lib") {
-        return failure("native", "MSVC link error", "Run menu option 1 to load the x64 CRT and SDK paths and retry the link.")
+        return link_failure("BD-1004", "MSVC link error", "Run menu option 1 to load the x64 CRT and SDK paths and retry the link.")
     }
     if msg.contains("lld-link") {
-        return failure("native", "Windows linker error", "Check lld-link and the x64 library paths.")
+        return link_failure("BD-1003", "Windows linker error", "Check lld-link and the x64 library paths.")
+    }
+    if msg.contains("linker command failed") || msg.contains("cannot find -lc") || msg.contains("cannot find crt") || msg.contains("cannot find scrt") {
+        return link_failure("BD-1008", "Native linker error", "Check the system linker and C development libraries. Choose option 1 to rescan.")
     }
     if msg.contains("clang") {
-        return failure("native", "Clang error", "Check clang --version and BLOOD_CC.")
+        return link_failure("BD-1002", "Clang error", "Check clang --version and BLOOD_CC.")
     }
     failure("native", "Compiler returned a nonzero status", "Run blood build --offline in a fresh project for the full compiler log.")
 }

@@ -1,6 +1,6 @@
 namespace blood_doctor
 
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.3.0"
 priv const PIN: str = "0.0.28"
 priv const USAGE: str = "Blood Doctor $VERSION\nUsage: blood-doctor [check] [--smoke] [--json]\n       blood-doctor --version | --help\n\n--smoke  Build and run a tiny offline program in a temporary directory.\n--json   Emit one JSON report. Exit 0 = no failures, 1 = failed, 2 = usage.\n"
 
@@ -8,6 +8,7 @@ priv const USAGE: str = "Blood Doctor $VERSION\nUsage: blood-doctor [check] [--s
 priv struct Check {
     id: str,
     status: str,
+    code: str,
     detail: str,
     fix: str,
 }
@@ -16,29 +17,52 @@ priv struct Check {
 priv struct Report {
     version: str,
     platform: str,
+    native_status: str,
     passed: u64,
     warnings: u64,
     failed: u64,
     checks: Vec<Check>,
 }
 
+// Codes are stable across text, JSON, and both setup menus.
+priv fn diagnostic_code(id: str) -> str {
+    match id {
+        "blood" => "BD-1001",
+        "clang" => "BD-1002",
+        "lld-link" => "BD-1003",
+        "msvc" => "BD-1004",
+        "windows-sdk" => "BD-1005",
+        "wasm-ld" => "BD-1006",
+        "native" => "BD-1010",
+        _ => "BD-1099",
+    }
+}
+
 priv fn pass(id: str, detail: str) -> Check {
-    Check { id: id.clone(), status: "PASS", detail: detail.clone(), fix: "" }
+    Check { id: id.clone(), status: "PASS", code: "", detail: detail.clone(), fix: "" }
 }
 
 priv fn failure(id: str, detail: str, fix: str) -> Check {
-    Check { id: id.clone(), status: "FAIL", detail: detail.clone(), fix: fix.clone() }
+    Check { id: id.clone(), status: "FAIL", code: diagnostic_code(id), detail: detail.clone(), fix: fix.clone() }
+}
+
+priv fn link_failure(code: str, detail: str, fix: str) -> Check {
+    Check { id: "native", status: "FAIL", code: code.clone(), detail: detail.clone(), fix: fix.clone() }
 }
 
 priv fn warning(id: str, detail: str, fix: str) -> Check {
-    Check { id: id.clone(), status: "WARN", detail: detail.clone(), fix: fix.clone() }
+    Check { id: id.clone(), status: "WARN", code: if id == "blood" { "BD-1007" } else { diagnostic_code(id) }, detail: detail.clone(), fix: fix.clone() }
 }
 
 priv fn summary(move rows: Vec<Check>) -> Report {
     let passed: u64 = 0
     let warnings: u64 = 0
     let failed: u64 = 0
+    let native_status = "NOT_RUN"
     for row in rows {
+        if row.id == "native" {
+            native_status = if row.status == "WARN" { "SKIPPED" } else { row.status.clone() }
+        }
         match row.status {
             "PASS" => passed += 1,
             "WARN" => warnings += 1,
@@ -51,16 +75,19 @@ priv fn summary(move rows: Vec<Check>) -> Report {
         .MacOs => "macos",
         _ => "other",
     }
-    Report { version: VERSION, platform, passed, warnings, failed, checks: rows }
+    Report { version: VERSION, platform, native_status, passed, warnings, failed, checks: rows }
 }
 
 priv fn pretty(report: Report) -> str {
     let text = "Blood Doctor $VERSION  /  ${report.platform}\n\n"
     for row in report.checks {
         text.push("[${row.status}] ${row.id}  ${row.detail}\n")
-        if !row.fix.is_empty() { text.push("       ${row.fix}\n") }
+        if !row.code.is_empty() { text.push("       ${row.code}  ") }
+        if !row.fix.is_empty() { text.push("${row.fix}\n") }
     }
     text.push("\n${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed\n")
+    text.push("Native build and run   ${report.native_status}\n")
+    if report.native_status == "NOT_RUN" { text.push("Run check --smoke or choose option 3 to verify compilation.\n") }
     text
 }
 
