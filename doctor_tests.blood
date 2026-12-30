@@ -1,0 +1,60 @@
+namespace blood_doctor
+
+test "Blood banner accepts the pinned release" {
+    let row = blood_check("blood.exe", "blood 0.0.28 (#de7e0ab5, store vintage #example)")
+    assert row.status == "PASS"
+}
+
+test "A different Blood release is visible" {
+    assert blood_check("blood", "blood 0.0.27").status == "WARN"
+}
+
+test "No compiler and unrelated executables fail" {
+    assert blood_check("", "").status == "FAIL"
+    assert blood_check("blood", "other 0.0.28").status == "FAIL"
+    assert blood_check("blood", "").status == "FAIL"
+}
+
+test "Clang minimum and vendor prefixes" {
+    assert clang_check("clang", "clang version 15.0.7").status == "FAIL"
+    assert clang_check("clang", "clang version 16.0.0").status == "PASS"
+    assert clang_check("clang", "Debian clang version 19.1.7 (Build)").status == "PASS"
+    assert clang_check("clang", "clang version invalid").status == "FAIL"
+    assert clang_check("", "").status == "FAIL"
+}
+
+test "Counts keep optional tool warnings separate" {
+    let report = summary([pass("a", "exists"), warning("b", "absent", "hint"), failure("c", "bad", "hint")])
+    assert report.passed == 1
+    assert report.warnings == 1
+    assert report.failed == 1
+    assert pretty(report).contains("[FAIL] c")
+}
+
+test "JSON round trip preserves Windows paths and quotes" {
+    let path = "C:\\Program Files\\LLVM\\bin\\clang.exe"
+    let report = summary([pass("clang", path), warning("wasm-ld", "missing", "find \"wasm-ld\"")])
+    let decoded: Report = std.json.decode(std.json.encode(report))?
+    assert decoded.checks[0].detail == path
+    assert decoded.checks[1].fix == "find \"wasm-ld\""
+    assert decoded.failed == 0
+}
+
+test "Never combine import libraries from different SDK versions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("kits/a")?
+        std.sys.Fs.make_dir_all("kits/b")?
+        std.sys.write_text("kits/a/kernel32.lib", "example")?
+        std.sys.write_text("kits/b/ucrt.lib", "example")?
+        assert find_pair("kits", "kernel32.lib", "ucrt.lib").is_empty()
+        std.sys.write_text("kits/b/kernel32.lib", "example")?
+        assert !find_pair("kits", "kernel32.lib", "ucrt.lib").is_empty()
+    }
+}
+
+test "SDK and MSVC linker errors have different remedies" {
+    assert explain_build("could not open KERNEL32.LIB").detail == "Windows SDK link error"
+    assert explain_build("lld-link: could not open vcruntime.lib").detail == "MSVC link error"
+    assert explain_build("clang not found").detail == "Clang error"
+    assert explain_build("unknown problem").status == "FAIL"
+}

@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/blood_doctor
+
+/out/
+/offline/
+/blood-doctor
+*.report.json
+/reports/

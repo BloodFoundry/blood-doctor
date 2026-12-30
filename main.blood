@@ -1,0 +1,103 @@
+namespace blood_doctor
+
+priv const VERSION: str = "0.1.0"
+priv const PIN: str = "0.0.28"
+priv const USAGE: str = "Blood Doctor $VERSION\nUsage: blood-doctor [check] [--smoke] [--json]\n       blood-doctor --version | --help\n\n--smoke  Build and run a tiny offline program in a temporary directory.\n--json   Emit one JSON report. Exit 0 = no failures, 1 = failed, 2 = usage.\n"
+
+@derive(std.Json)
+priv struct Check {
+    id: str,
+    status: str,
+    detail: str,
+    fix: str,
+}
+
+@derive(std.Json)
+priv struct Report {
+    version: str,
+    platform: str,
+    passed: u64,
+    warnings: u64,
+    failed: u64,
+    checks: Vec<Check>,
+}
+
+priv fn pass(id: str, detail: str) -> Check {
+    Check { id: id.clone(), status: "PASS", detail: detail.clone(), fix: "" }
+}
+
+priv fn failure(id: str, detail: str, fix: str) -> Check {
+    Check { id: id.clone(), status: "FAIL", detail: detail.clone(), fix: fix.clone() }
+}
+
+priv fn warning(id: str, detail: str, fix: str) -> Check {
+    Check { id: id.clone(), status: "WARN", detail: detail.clone(), fix: fix.clone() }
+}
+
+priv fn summary(move rows: Vec<Check>) -> Report {
+    let passed: u64 = 0
+    let warnings: u64 = 0
+    let failed: u64 = 0
+    for row in rows {
+        match row.status {
+            "PASS" => passed += 1,
+            "WARN" => warnings += 1,
+            _ => failed += 1,
+        }
+    }
+    let platform = match std.os.target() {
+        .Windows => "windows",
+        .Linux => "linux",
+        .MacOs => "macos",
+        _ => "other",
+    }
+    Report { version: VERSION, platform, passed, warnings, failed, checks: rows }
+}
+
+priv fn pretty(report: Report) -> str {
+    let text = "Blood Doctor $VERSION  /  ${report.platform}\n\n"
+    for row in report.checks {
+        text.push("[${row.status}] ${row.id}  ${row.detail}\n")
+        if !row.fix.is_empty() { text.push("       ${row.fix}\n") }
+    }
+    text.push("\n${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed\n")
+    text
+}
+
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("blood-doctor $VERSION\n")?
+        return 0
+    }
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out(USAGE)?
+        return 0
+    }
+    let json = false
+    let smoke = false
+    for i in 0..args.len() {
+        match args[i] {
+            "check" if i == 0 => (),
+            "--json" if !json => json = true,
+            "--smoke" if !smoke => smoke = true,
+            _ => {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            },
+        }
+    }
+    let report = inspect(smoke)
+    if json {
+        std.sys.Stdio.write_out(std.json.encode(report))?
+        std.sys.Stdio.write_out("\n")?
+    } else {
+        std.sys.Stdio.write_out(pretty(report))?
+    }
+    if report.failed > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        run_cli(std.os.args())?
+    }
+}

@@ -1,0 +1,89 @@
+namespace blood_doctor
+
+priv fn file_present(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? { return false }
+    st.kind is .File
+}
+
+priv fn vs_install() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let active = env("VSINSTALLDIR")
+    if !active.is_empty() { return active }
+    let base = env("ProgramFiles(x86)")
+    if base.is_empty() { return "" }
+    let path = std.path.join(base, "Microsoft Visual Studio/Installer/vswhere.exe")
+    if !file_present(path) { return "" }
+    let args: Vec<str> = ["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-utf8"]
+    let vs = execute(path, args, "", 10) ?? { return "" }
+    vs.stdout.trim()
+}
+
+priv fn find_tool(name: str, sibling: str, vs: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let direct = locate(name)
+    if !direct.is_empty() || !std.os.windows() { return direct }
+    let dirs: Vec<str> = []
+    if !sibling.is_empty() { dirs.push(std.path.parent(sibling) ?? "") }
+    let pf = env("ProgramFiles")
+    if !pf.is_empty() { dirs.push(std.path.join(pf, "LLVM/bin")) }
+    if !vs.is_empty() { dirs.push(std.path.join(vs, "VC/Tools/Llvm/x64/bin")) }
+    let user = env("USERPROFILE")
+    if !user.is_empty() { dirs.push(std.path.join(user, "scoop/apps/llvm/current/bin")) }
+    for dir in dirs {
+        if dir.is_empty() { continue }
+        let path = locate(std.path.join(dir, "$name.exe"))
+        if !path.is_empty() { return path }
+    }
+    ""
+}
+
+// Both libraries must belong to the same SDK or toolset version.
+priv fn has_pair(base: str, first: str, second: str) -> bool needs { std.sys.Fs } {
+    !base.is_empty() && file_present(std.path.join(base, first)) && file_present(std.path.join(base, second))
+}
+
+priv fn find_pair(root: str, first: str, second: str) -> str needs { std.sys.Fs } {
+    if root.is_empty() { return "" }
+    let entries = std.sys.Fs.list(root) ?? { return "" }
+    for item in entries {
+        let dir = std.path.join(root, item.name)
+        if has_pair(dir, first, second) { return dir }
+    }
+    ""
+}
+
+priv fn sdk_libs() -> str needs { std.sys.Env, std.sys.Fs } {
+    let sdk = env("WindowsSdkDir")
+    let pf = env("ProgramFiles(x86)")
+    if sdk.is_empty() && pf.is_empty() { return "" }
+    let root = if sdk.is_empty() { std.path.join(pf, "Windows Kits/10") } else { sdk.clone() }
+    find_pair(std.path.join(root, "Lib"), "um/x64/kernel32.lib", "ucrt/x64/ucrt.lib")
+}
+
+priv fn msvc_libs(vs: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let vc = env("VCToolsInstallDir")
+    let first = "lib/x64/msvcrt.lib"
+    let second = "lib/x64/vcruntime.lib"
+    if has_pair(vc, first, second) { return vc }
+    if vs.is_empty() { return "" }
+    find_pair(std.path.join(vs, "VC/Tools/MSVC"), first, second)
+}
+
+priv fn windows_checks(mut rows: Vec<Check>, cc: str, vs: str) needs { std.sys.Env, std.sys.Fs } {
+    let linker = find_tool("lld-link", cc, vs)
+    if linker.is_empty() {
+        rows.push(failure("lld-link", "Windows linker missing", "Install LLVM with lld-link.exe."))
+    } else {
+        rows.push(pass("lld-link", linker))
+    }
+    let sdk = sdk_libs()
+    if sdk.is_empty() {
+        rows.push(warning("windows-sdk", "Could not confirm x64 SDK import libraries", "Check the Windows 10/11 SDK in Visual Studio Installer, then run check --smoke."))
+    } else {
+        rows.push(pass("windows-sdk", sdk))
+    }
+    let vc = msvc_libs(vs)
+    if vc.is_empty() {
+        rows.push(warning("msvc", "Could not confirm x64 MSVC libraries", "Check Desktop development with C++ in Visual Studio Installer or try an x64 Developer Prompt."))
+    } else {
+        rows.push(pass("msvc", vc))
+    }
+}

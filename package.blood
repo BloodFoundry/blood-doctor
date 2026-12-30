@@ -1,0 +1,11 @@
+Package {
+    name: "blood_doctor"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    entry: "blood_doctor.main"
+    windows: Windows {
+        product: "Blood Doctor"
+        description: "Blood developer environment diagnostics"
+        company: "BloodFoundry"
+    }
+}

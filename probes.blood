@@ -1,0 +1,121 @@
+namespace blood_doctor
+
+priv fn locate(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    std.sys.which(name, .BinaryOnly) ?? ""
+}
+
+priv fn env(key: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(key) ?? ""
+}
+
+// Keep each argument separate. Never pass paths through a shell.
+priv fn execute(exe: str, args: Vec<str>, cwd: str, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, cwd)
+    std.sys.timeout(mut cmd, seconds * 1000000000)
+    std.sys.Process.run(cmd)?
+}
+
+priv fn banner(exe: str) -> str needs { std.sys.Process } {
+    if exe.is_empty() { return "" }
+    let answer = execute(exe, ["--version"], "", 10) ?? { return "" }
+    let lines = answer.stdout.trim().lines()
+    if lines.is_empty() { "" } else { lines[0].trim() }
+}
+
+priv fn blood_check(exe: str, line: str) -> Check {
+    if exe.is_empty() {
+        let fix = if std.os.windows() { "Run Setup.cmd and reopen your terminal." } else { "Install Blood and add it to PATH." }
+        return failure("blood", "Compiler missing from PATH", fix)
+    }
+    let tokens = line.split(" ")
+    if tokens.len() < 2 || tokens[0] != "blood" || tokens[1].is_empty() {
+        return failure("blood", "Cannot identify $exe", "Run blood --version and check the selected executable.")
+    }
+    let version = tokens[1].clone()
+    if version != PIN {
+        return warning("blood", "$version at $exe", "This project pins Blood $PIN. Check which installation is first on PATH.")
+    }
+    pass("blood", "$version at $exe")
+}
+
+priv fn clang_check(exe: str, line: str) -> Check {
+    let parts = line.split("clang version ")
+    if parts.len() >= 2 {
+        let fields = parts[1].split(".")
+        if fields.is_empty() { return failure("clang", "Missing compiler version", "Check clang --version.") }
+        let major = std.num.parse_u64(fields[0]) ?? 0
+        if major >= 16 { return pass("clang", "$line at $exe") }
+        if major > 0 { return failure("clang", line, "Upgrade LLVM to Clang 16 or newer.") }
+    }
+    failure("clang", "No usable Clang version detected", "Install LLVM 16+ or point BLOOD_CC at clang.exe.")
+}
+
+priv fn inspect(smoke: bool) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let rows: Vec<Check> = []
+    let compiler = locate("blood")
+    let blood = blood_check(compiler, banner(compiler))
+    let can_build = blood.status != "FAIL"
+    rows.push(move blood)
+    let vs = if std.os.windows() { vs_install() } else { "" }
+    let override = env("BLOOD_CC")
+    let cc = if override.is_empty() { find_tool("clang", "", vs) } else { locate(override) }
+    rows.push(clang_check(cc, banner(cc)))
+    if std.os.windows() {
+        windows_checks(mut rows, cc, vs)
+    }
+    let wasm = find_tool("wasm-ld", cc, vs)
+    if wasm.is_empty() {
+        rows.push(warning("wasm-ld", "Optional WebAssembly linker missing", "Install LLVM with wasm-ld only for Wasm builds."))
+    } else {
+        rows.push(pass("wasm-ld", wasm))
+    }
+    if smoke {
+        if can_build {
+            rows.push(smoke_test(compiler) ?? failure("native", "Temporary project error", "Check temporary directory permissions."))
+        } else {
+            rows.push(warning("native", "Skipped because Blood is unavailable", "Fix the compiler check first."))
+        }
+    }
+    summary(move rows)
+}
+
+priv fn explain_build(log: str) -> Check {
+    let msg = std.text.ascii_lower_str(log)
+    if msg.contains("kernel32.lib") || msg.contains("ucrt.lib") {
+        return failure("native", "Windows SDK link error", "Check the Windows SDK and x64 LIB paths in an x64 Developer Prompt.")
+    }
+    if msg.contains("msvcrt.lib") || msg.contains("vcruntime.lib") || msg.contains("legacy_stdio_definitions.lib") {
+        return failure("native", "MSVC link error", "Add the x64 C++ build tools or check the active MSVC library path.")
+    }
+    if msg.contains("lld-link") {
+        return failure("native", "Windows linker error", "Check lld-link and the x64 library paths.")
+    }
+    if msg.contains("clang") {
+        return failure("native", "Clang error", "Check clang --version and BLOOD_CC.")
+    }
+    failure("native", "Compiler returned a nonzero status", "Run blood build --offline in a fresh project for the full compiler log.")
+}
+
+priv fn smoke_test(compiler: str) -> Check needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("blood-doctor-")?
+    defer { std.r#test.TempDir.close_quiet(move temp) }
+    let root = temp.path()
+    let out = if std.os.windows() { "probe.exe" } else { "probe" }
+    std.sys.write_text(temp.join("package.blood")?, "Package { name: \"doctor_probe\", version: \"0.1.0\", entry: \"doctor_probe.main\" }\n")?
+    std.sys.write_text(temp.join("main.blood")?, "namespace doctor_probe\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(\"doctor-ok\")? }\n")?
+    let built = try {
+        execute(compiler, ["build", "--offline", "-o", out.clone()], root, 120)?
+    } catch {
+        std.sys.Nonzero { output } => return explain_build("${output.stderr}\n${output.stdout}"),
+        std.sys.IoError { .. } => return failure("native", "Could not start or finish build", "Check the compiler path, temporary directory and 120-second limit."),
+    }
+    let answer = execute(temp.join(out)?, [], root, 10) ?? {
+        return failure("native", "Could not run the compiled program", "Check the runtime and executable permissions.")
+    }
+    if answer.stdout.trim() != "doctor-ok" {
+        return failure("native", "Unexpected program output", "Verify the compiler installation.")
+    }
+    pass("native", "Built and ran an isolated program in ${built.elapsed_ms + answer.elapsed_ms} ms")
+}
